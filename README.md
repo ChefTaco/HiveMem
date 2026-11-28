@@ -57,6 +57,8 @@ a suite release installs is the one in its signed release manifest; see the
 `npm install` and `npx` resolve that package to 1.2.2, not to this release. The
 [Hive README](https://github.com/ChefTaco/hive#the-retired-npm-packages) describes that line.
 The TypeScript client, [`@hivemagnus/hivemem-sdk`](sdks/typescript), is published on npm.
+The Python client, [`hivemem-sdk`](sdks/python), is installed from a `python-sdk-vX.Y.Z` tag of
+this repository; it is not on PyPI.
 
 **On its own.** Run the image with a Qdrant it can reach. This example keeps Qdrant on a
 private Docker network and publishes HiveMem on loopback only:
