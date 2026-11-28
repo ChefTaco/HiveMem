@@ -1,6 +1,6 @@
 [project]
 name = "hivemem-sdk"
-version = "1.0.0"
+version = "1.4.0"
 description = "Python client for HiveMem, the shared long-term memory service for AI agents"
 readme = "README.md"
 requires-python = ">=3.10"

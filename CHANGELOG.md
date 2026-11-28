@@ -1,5 +1,47 @@
 # Changelog
 
+## [Unreleased]
+
+### Python SDK 1.4.0
+
+The Python SDK now has a release version: `pyproject.toml` and `hivemem_sdk.__version__` say
+1.4.0 (it said 1.0.0, which was never released). It is not on PyPI. Releases are git tags
+`python-sdk-vX.Y.Z`, installed with
+`pip install "hivemem-sdk @ git+https://github.com/ChefTaco/HiveMem@python-sdk-v1.4.0#subdirectory=sdks/python"`;
+`sdks/python/RELEASING.md` describes the steps. The minor version names the TypeScript SDK
+release whose surface it covers (1.4 ⇔ `@hivemagnus/hivemem-sdk` 1.4.x).
+
+#### Added
+
+- `get_queue_operation()`, `list_conclusions_page()`, `get_conclusion()` and
+  `get_memory(include_history=True)`, matching the TypeScript SDK's `getQueueOperation`,
+  `listConclusionsPage`, `getConclusion` and `getMemory({ includeHistory })`.
+- `AsyncHiveMemClient` has every `HiveMemClient` method. It had only a subset (no
+  `get_memory`, `list_sessions`, `session_context`, `list_conclusions`, `import_agent_bundle`,
+  `list_webhooks`, `webhook_deliveries` and others).
+- `headers=` adds headers to every request (a mapping, or a function called per attempt), like
+  the TypeScript `headers` option. It never replaces `Accept` or `Authorization`.
+- `sign_webhook_body()` and `verify_webhook_signature()` accept a `str` body as well as `bytes`.
+- A parity test fails when a TypeScript SDK method has no Python counterpart, when the sync and
+  async clients differ, or when `__version__` and `pyproject.toml` disagree.
+
+#### Fixed
+
+- `ContextPackage.to_openai()` uses the server's `formatted_context` markdown verbatim, as the
+  TypeScript SDK does. It used to ignore it and add an empty `Memory:` line for each context
+  entry, because entries wrap the memory (`{"memory": {...}}`). `to_anthropic()` now joins those
+  messages into one user message for a `{"messages": [...]}` context too (it returned the
+  system-role messages unchanged).
+- Path IDs are percent-encoded, as in the TypeScript SDK, so an ID containing `/` or `?` can no
+  longer reach another route. An ID that is empty, `.` or `..` raises `ValueError` before any
+  request: URL normalisation removes dot segments, so `session_chat("..")` used to reach
+  `POST /v1/chat` and `delete_memory("..")` `DELETE /v1`.
+- Client headers (`Authorization`, `X-Request-ID`, `headers=`) are sent per request instead of
+  being merged into the HTTP client's defaults, so a header the `headers` function stops
+  returning is no longer sent.
+- An error response whose JSON has no `detail` is reported with its HTTP reason (it was the
+  text `None`); an empty body gives `HiveMem answered HTTP <status>`.
+
 ## [1.12.0] - 2026-11-26
 
 ### Upgrade notes

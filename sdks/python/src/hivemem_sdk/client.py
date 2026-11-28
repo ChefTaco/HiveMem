@@ -11,8 +11,8 @@ import time
 import uuid
 from email.utils import parsedate_to_datetime
 from typing import Any
-from collections.abc import Callable
-from urllib.parse import urlsplit
+from collections.abc import Callable, Mapping
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -24,6 +24,18 @@ _KEY_IGNORED_ROUTE = re.compile(r"^/?v1/(?:auth/|actor-credentials/|agents/regis
 
 # Methods whose repetition has the same effect as one request.
 _IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+
+
+def _segment(value: str) -> str:
+    """One path segment: an ID is percent-encoded, so ``/`` or ``?`` cannot change the route.
+
+    ``""``, ``.`` and ``..`` are refused: they are not IDs, and URL normalisation would remove
+    them as dot segments, sending the request to another route (``/v1/sessions/../chat``).
+    """
+    text = str(value)
+    if text in {"", ".", ".."}:
+        raise ValueError(f"HiveMem ID must not be empty, '.' or '..': {text!r}")
+    return quote(text, safe="")
 
 
 def _retry_after_seconds(response: httpx.Response) -> float | None:
@@ -94,6 +106,7 @@ class _BaseClient:
         request_id_provider: Callable[[], str] | None = None,
         auth_refresh: Callable[[], str | None] | None = None,
         token_provider: Callable[[bool], str | None] | None = None,
+        headers: Mapping[str, str] | Callable[[], Mapping[str, str]] | None = None,
         on_request: Callable[[str, str, dict[str, Any]], None] | None = None,
         on_response: Callable[[httpx.Response], None] | None = None,
     ) -> None:
@@ -116,6 +129,10 @@ class _BaseClient:
         # after a 401, which is then retried with the fresh token: a short-lived Oathweave service
         # token (client credentials) can expire or be revoked between requests.
         self.token_provider = token_provider
+        # Extra headers on every request, or a function returning them (called per attempt).
+        # They never replace Accept or Authorization, which the client sets; request_id_provider
+        # wins over an X-Request-ID among them.
+        self.extra_headers = headers
         self.on_request = on_request
         self.on_response = on_response
 
@@ -135,12 +152,24 @@ class _BaseClient:
         return ssl.create_default_context(cafile=self.ca_file)
 
     def _headers(self) -> dict[str, str]:
-        headers = {"Accept": "application/json"}
+        extra = self.extra_headers() if callable(self.extra_headers) else self.extra_headers
+        reserved = {"accept", "authorization"}
+        headers = {name: value for name, value in (extra or {}).items() if name.lower() not in reserved}
+        headers["Accept"] = "application/json"
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         if self.request_id_provider:
             headers["X-Request-ID"] = self.request_id_provider()
         return headers
+
+    def _with_headers(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """This attempt's request arguments, with the client's headers computed now.
+
+        They are sent per request, never merged into the client's defaults, so a header that the
+        ``headers`` function stops returning (or a cleared token) is not sent again. Headers passed
+        to ``request()`` itself win, as before.
+        """
+        return {**kwargs, "headers": {**self._headers(), **dict(kwargs.get("headers") or {})}}
 
     def _prepare_retry(self, method: str, kwargs: dict[str, Any], path: str = "") -> bool:
         """Add an Idempotency-Key to a POST when enabled; return whether the request may be retried."""
@@ -181,12 +210,14 @@ class _BaseClient:
         if response.is_success:
             return
         details: Any | None = None
-        message = response.text
+        message: Any = response.text
         try:
             details = response.json()
-            message = details.get("detail") if isinstance(details, dict) else message
+            message = details["detail"] if isinstance(details, dict) and "detail" in details else response.reason_phrase
         except ValueError:
             pass
+        if message is None or not str(message).strip():
+            message = response.reason_phrase or f"HiveMem answered HTTP {response.status_code}"
         raise HiveMemHTTPError(response.status_code, str(message), details=details)
 
 
@@ -197,7 +228,6 @@ class HiveMemClient(_BaseClient):
         super().__init__(**kwargs)
         self._client = httpx.Client(
             timeout=self.timeout,
-            headers=self._headers(),
             transport=transport,
             verify=self._tls_verify(),
             follow_redirects=False,
@@ -224,8 +254,7 @@ class HiveMemClient(_BaseClient):
                     self.token = refreshed
             if self.on_request:
                 self.on_request(method, self._url(path), kwargs)
-            self._client.headers.update(self._headers())
-            response = self._client.request(method, self._url(path), **kwargs)
+            response = self._client.request(method, self._url(path), **self._with_headers(kwargs))
             if self.on_response:
                 self.on_response(response)
             if response.status_code == 401 and self.token_provider and not reauthorized:
@@ -267,14 +296,18 @@ class HiveMemClient(_BaseClient):
             memory.setdefault("workspace_id", self.workspace_id)
         return self.request("POST", "/v1/memories/batch", json={"memories": memories})
 
-    def get_memory(self, memory_id: str, *, include_deleted: bool = False) -> dict[str, Any]:
-        return self.request("GET", f"/v1/memories/{memory_id}", params={"include_deleted": include_deleted})
+    def get_memory(self, memory_id: str, *, include_deleted: bool = False, include_history: bool = False) -> dict[str, Any]:
+        """One memory; ``include_history`` (or ``include_deleted``) also returns its earlier versions."""
+        params: dict[str, Any] = {"include_deleted": include_deleted}
+        if include_history:
+            params["include_history"] = True
+        return self.request("GET", f"/v1/memories/{_segment(memory_id)}", params=params)
 
     def update_memory(self, memory_id: str, **body: Any) -> dict[str, Any]:
-        return self.request("PUT", f"/v1/memories/{memory_id}", json=body)
+        return self.request("PUT", f"/v1/memories/{_segment(memory_id)}", json=body)
 
     def delete_memory(self, memory_id: str) -> None:
-        return self.request("DELETE", f"/v1/memories/{memory_id}")
+        return self.request("DELETE", f"/v1/memories/{_segment(memory_id)}")
 
     def search_memories(self, query: str | None = None, *, explain: bool = False, **body: Any) -> dict[str, Any]:
         if query is not None:
@@ -307,17 +340,17 @@ class HiveMemClient(_BaseClient):
         return self.request("GET", "/v1/sessions", params=params)
 
     def get_session(self, session_id: str) -> dict[str, Any]:
-        return self.request("GET", f"/v1/sessions/{session_id}")
+        return self.request("GET", f"/v1/sessions/{_segment(session_id)}")
 
     def update_session(self, session_id: str, **body: Any) -> dict[str, Any]:
-        return self.request("PUT", f"/v1/sessions/{session_id}", json=body)
+        return self.request("PUT", f"/v1/sessions/{_segment(session_id)}", json=body)
 
     def delete_session(self, session_id: str) -> None:
-        return self.request("DELETE", f"/v1/sessions/{session_id}")
+        return self.request("DELETE", f"/v1/sessions/{_segment(session_id)}")
 
     def session_memories(self, session_id: str, **params: Any) -> dict[str, Any]:
         params.setdefault("workspace_id", self.workspace_id)
-        return self.request("GET", f"/v1/sessions/{session_id}/memories", params=params)
+        return self.request("GET", f"/v1/sessions/{_segment(session_id)}/memories", params=params)
 
     def context(self, **body: Any) -> ContextPackage:
         body.setdefault("workspace_id", self.workspace_id)
@@ -325,7 +358,7 @@ class HiveMemClient(_BaseClient):
 
     def session_context(self, session_id: str, **body: Any) -> ContextPackage:
         body.setdefault("workspace_id", self.workspace_id)
-        return ContextPackage(self.request("POST", f"/v1/sessions/{session_id}/context", json=body))
+        return ContextPackage(self.request("POST", f"/v1/sessions/{_segment(session_id)}/context", json=body))
 
     def chat(self, query: str, **body: Any) -> dict[str, Any]:
         body.update({"query": query, "workspace_id": body.get("workspace_id", self.workspace_id)})
@@ -333,44 +366,62 @@ class HiveMemClient(_BaseClient):
 
     def session_chat(self, session_id: str, query: str, **body: Any) -> dict[str, Any]:
         body.update({"query": query, "workspace_id": body.get("workspace_id", self.workspace_id)})
-        return self.request("POST", f"/v1/sessions/{session_id}/chat", json=body)
+        return self.request("POST", f"/v1/sessions/{_segment(session_id)}/chat", json=body)
 
     def queue_status(self, **params: Any) -> dict[str, Any]:
         return self.request("GET", "/v1/queue/status", params=params)
 
     def schedule_dream(self, peer_id: str, **body: Any) -> dict[str, Any]:
         body.setdefault("workspace_id", self.workspace_id)
-        return self.request("POST", f"/v1/peers/{peer_id}/dream", json=body)
+        return self.request("POST", f"/v1/peers/{_segment(peer_id)}/dream", json=body)
 
     def list_conclusions(self, peer_id: str, **params: Any) -> list[dict[str, Any]]:
         params.setdefault("workspace_id", self.workspace_id)
-        return self.request("GET", f"/v1/peers/{peer_id}/conclusions", params=params)
+        return self.request("GET", f"/v1/peers/{_segment(peer_id)}/conclusions", params=params)
+
+    def list_conclusions_page(self, peer_id: str, **params: Any) -> dict[str, Any]:
+        """One page of a peer's conclusions (``results`` and ``next_cursor``); pass ``cursor`` for the next."""
+        params.setdefault("workspace_id", self.workspace_id)
+        params["paginate"] = True
+        return self.request("GET", f"/v1/peers/{_segment(peer_id)}/conclusions", params=params)
+
+    def get_conclusion(self, conclusion_id: str, *, include_history: bool = False) -> dict[str, Any]:
+        params = {"include_history": True} if include_history else {}
+        return self.request("GET", f"/v1/conclusions/{_segment(conclusion_id)}", params=params)
+
+    def get_queue_operation(self, operation_id: str, task_type: str, **params: Any) -> dict[str, Any]:
+        """A queued consolidation or dream job by its operation ID (``task_type`` ``consolidation`` or ``dream``)."""
+        if task_type not in {"consolidation", "dream"}:
+            raise ValueError("task_type must be 'consolidation' or 'dream'")
+        params.setdefault("workspace_id", self.workspace_id)
+        params["task_type"] = task_type
+        return self.request("GET", f"/v1/queue/operations/{_segment(operation_id)}", params=params)
 
     def peer_representation(self, peer_id: str, **params: Any) -> dict[str, Any]:
         params.setdefault("workspace_id", self.workspace_id)
-        return self.request("GET", f"/v1/peers/{peer_id}/representation", params=params)
+        return self.request("GET", f"/v1/peers/{_segment(peer_id)}/representation", params=params)
 
     def get_peer_card(self, peer_id: str, **params: Any) -> dict[str, Any]:
         params.setdefault("workspace_id", self.workspace_id)
-        return self.request("GET", f"/v1/peers/{peer_id}/card", params=params)
+        return self.request("GET", f"/v1/peers/{_segment(peer_id)}/card", params=params)
 
     def upsert_peer_card(self, peer_id: str, content: str, **body: Any) -> dict[str, Any]:
         body.update({"content": content, "workspace_id": body.get("workspace_id", self.workspace_id)})
-        return self.request("POST", f"/v1/peers/{peer_id}/card", json=body)
+        return self.request("POST", f"/v1/peers/{_segment(peer_id)}/card", json=body)
 
     def rebuild_peer_card(self, peer_id: str, **body: Any) -> dict[str, Any]:
         body.setdefault("workspace_id", self.workspace_id)
-        return self.request("POST", f"/v1/peers/{peer_id}/card/rebuild", json=body)
+        return self.request("POST", f"/v1/peers/{_segment(peer_id)}/card/rebuild", json=body)
 
     def review_peer_card(self, peer_id: str, **params: Any) -> dict[str, Any]:
         params.setdefault("workspace_id", self.workspace_id)
-        return self.request("POST", f"/v1/peers/{peer_id}/card/review", params=params)
+        return self.request("POST", f"/v1/peers/{_segment(peer_id)}/card/review", params=params)
 
     def export_agent_bundle(self, agent_id: str) -> dict[str, Any]:
-        return self.request("GET", f"/v1/agents/{agent_id}/bundle")
+        return self.request("GET", f"/v1/agents/{_segment(agent_id)}/bundle")
 
     def import_agent_bundle(self, agent_id: str, bundle: dict[str, Any]) -> dict[str, Any]:
-        return self.request("POST", f"/v1/agents/{agent_id}/bundle", json=bundle)
+        return self.request("POST", f"/v1/agents/{_segment(agent_id)}/bundle", json=bundle)
 
     def list_webhooks(self, **params: Any) -> list[dict[str, Any]]:
         return self.request("GET", "/v1/webhooks", params=params)
@@ -380,10 +431,10 @@ class HiveMemClient(_BaseClient):
         return self.request("POST", "/v1/webhooks", json=body)
 
     def update_webhook(self, endpoint_id: str, **body: Any) -> dict[str, Any]:
-        return self.request("PUT", f"/v1/webhooks/{endpoint_id}", json=body)
+        return self.request("PUT", f"/v1/webhooks/{_segment(endpoint_id)}", json=body)
 
     def delete_webhook(self, endpoint_id: str) -> dict[str, Any]:
-        return self.request("DELETE", f"/v1/webhooks/{endpoint_id}")
+        return self.request("DELETE", f"/v1/webhooks/{_segment(endpoint_id)}")
 
     def test_webhook(self, **body: Any) -> dict[str, Any]:
         body.setdefault("workspace_id", self.workspace_id)
@@ -400,7 +451,6 @@ class AsyncHiveMemClient(_BaseClient):
         super().__init__(**kwargs)
         self._client = httpx.AsyncClient(
             timeout=self.timeout,
-            headers=self._headers(),
             transport=transport,
             verify=self._tls_verify(),
             follow_redirects=False,
@@ -427,8 +477,7 @@ class AsyncHiveMemClient(_BaseClient):
                     self.token = refreshed
             if self.on_request:
                 self.on_request(method, self._url(path), kwargs)
-            self._client.headers.update(self._headers())
-            response = await self._client.request(method, self._url(path), **kwargs)
+            response = await self._client.request(method, self._url(path), **self._with_headers(kwargs))
             if self.on_response:
                 self.on_response(response)
             if response.status_code == 401 and self.token_provider and not reauthorized:
@@ -448,10 +497,16 @@ class AsyncHiveMemClient(_BaseClient):
         return await self.request("GET", "/v1/health")
 
     async def create_workspace(self, workspace_id: str, **body: Any) -> dict[str, Any]:
+        """Create a workspace owned by the caller; an existing readable one is returned unchanged."""
         body["workspace_id"] = workspace_id
         return await self.request("POST", "/v1/workspaces", json=body)
 
     async def export_audit(self, *, after: str | None = None, limit: int | None = None) -> dict[str, Any]:
+        """One page of the suite audit export (HiveAuditRecord v1), oldest first.
+
+        Pass the last non-null ``nextCursor`` as ``after``. Needs an administrator, or an
+        Oathweave service token holding ``hivemem:audit:read``.
+        """
         params = {key: value for key, value in {"after": after, "limit": limit}.items() if value is not None}
         return await self.request("GET", "/v1/audit/export", params=params)
 
@@ -459,46 +514,157 @@ class AsyncHiveMemClient(_BaseClient):
         body.setdefault("workspace_id", self.workspace_id)
         return await self.request("POST", "/v1/memories", json=body)
 
+    async def batch_create_memories(self, memories: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        for memory in memories:
+            memory.setdefault("workspace_id", self.workspace_id)
+        return await self.request("POST", "/v1/memories/batch", json={"memories": memories})
+
+    async def get_memory(self, memory_id: str, *, include_deleted: bool = False, include_history: bool = False) -> dict[str, Any]:
+        """One memory; ``include_history`` (or ``include_deleted``) also returns its earlier versions."""
+        params: dict[str, Any] = {"include_deleted": include_deleted}
+        if include_history:
+            params["include_history"] = True
+        return await self.request("GET", f"/v1/memories/{_segment(memory_id)}", params=params)
+
+    async def update_memory(self, memory_id: str, **body: Any) -> dict[str, Any]:
+        return await self.request("PUT", f"/v1/memories/{_segment(memory_id)}", json=body)
+
+    async def delete_memory(self, memory_id: str) -> None:
+        return await self.request("DELETE", f"/v1/memories/{_segment(memory_id)}")
+
     async def search_memories(self, query: str | None = None, *, explain: bool = False, **body: Any) -> dict[str, Any]:
         if query is not None:
             body["query"] = query
         body.setdefault("workspace_id", self.workspace_id)
         return await self.request("POST", "/v1/memories/search", params={"explain": explain}, json=body)
 
+    async def search_text(self, query: str, **body: Any) -> dict[str, Any]:
+        body.update({"query": query, "workspace_id": body.get("workspace_id", self.workspace_id)})
+        return await self.request("POST", "/v1/memories/search/text", json=body)
+
+    async def search_hybrid(self, query: str, **body: Any) -> dict[str, Any]:
+        body.update({"query": query, "workspace_id": body.get("workspace_id", self.workspace_id)})
+        return await self.request("POST", "/v1/memories/search/hybrid", json=body)
+
     async def sync_knowledge_source(self, **body: Any) -> dict[str, Any]:
         body.setdefault("workspace_id", self.workspace_id)
         return await self.request("POST", "/v1/knowledge/sources/sync", json=body)
+
+    async def browse_memories(self, **params: Any) -> dict[str, Any]:
+        params.setdefault("workspace_id", self.workspace_id)
+        return await self.request("GET", "/v1/memories/browse", params=params)
 
     async def create_session(self, **body: Any) -> dict[str, Any]:
         body.setdefault("workspace_id", self.workspace_id)
         return await self.request("POST", "/v1/sessions", json=body)
 
+    async def list_sessions(self, **params: Any) -> list[dict[str, Any]]:
+        params.setdefault("workspace_id", self.workspace_id)
+        return await self.request("GET", "/v1/sessions", params=params)
+
+    async def get_session(self, session_id: str) -> dict[str, Any]:
+        return await self.request("GET", f"/v1/sessions/{_segment(session_id)}")
+
+    async def update_session(self, session_id: str, **body: Any) -> dict[str, Any]:
+        return await self.request("PUT", f"/v1/sessions/{_segment(session_id)}", json=body)
+
+    async def delete_session(self, session_id: str) -> None:
+        return await self.request("DELETE", f"/v1/sessions/{_segment(session_id)}")
+
+    async def session_memories(self, session_id: str, **params: Any) -> dict[str, Any]:
+        params.setdefault("workspace_id", self.workspace_id)
+        return await self.request("GET", f"/v1/sessions/{_segment(session_id)}/memories", params=params)
+
     async def context(self, **body: Any) -> ContextPackage:
         body.setdefault("workspace_id", self.workspace_id)
         return ContextPackage(await self.request("POST", "/v1/context", json=body))
 
+    async def session_context(self, session_id: str, **body: Any) -> ContextPackage:
+        body.setdefault("workspace_id", self.workspace_id)
+        return ContextPackage(await self.request("POST", f"/v1/sessions/{_segment(session_id)}/context", json=body))
+
+    async def chat(self, query: str, **body: Any) -> dict[str, Any]:
+        body.update({"query": query, "workspace_id": body.get("workspace_id", self.workspace_id)})
+        return await self.request("POST", "/v1/chat", json=body)
+
+    async def session_chat(self, session_id: str, query: str, **body: Any) -> dict[str, Any]:
+        body.update({"query": query, "workspace_id": body.get("workspace_id", self.workspace_id)})
+        return await self.request("POST", f"/v1/sessions/{_segment(session_id)}/chat", json=body)
+
     async def queue_status(self, **params: Any) -> dict[str, Any]:
         return await self.request("GET", "/v1/queue/status", params=params)
+
+    async def schedule_dream(self, peer_id: str, **body: Any) -> dict[str, Any]:
+        body.setdefault("workspace_id", self.workspace_id)
+        return await self.request("POST", f"/v1/peers/{_segment(peer_id)}/dream", json=body)
+
+    async def list_conclusions(self, peer_id: str, **params: Any) -> list[dict[str, Any]]:
+        params.setdefault("workspace_id", self.workspace_id)
+        return await self.request("GET", f"/v1/peers/{_segment(peer_id)}/conclusions", params=params)
+
+    async def list_conclusions_page(self, peer_id: str, **params: Any) -> dict[str, Any]:
+        """One page of a peer's conclusions (``results`` and ``next_cursor``); pass ``cursor`` for the next."""
+        params.setdefault("workspace_id", self.workspace_id)
+        params["paginate"] = True
+        return await self.request("GET", f"/v1/peers/{_segment(peer_id)}/conclusions", params=params)
+
+    async def get_conclusion(self, conclusion_id: str, *, include_history: bool = False) -> dict[str, Any]:
+        params = {"include_history": True} if include_history else {}
+        return await self.request("GET", f"/v1/conclusions/{_segment(conclusion_id)}", params=params)
+
+    async def get_queue_operation(self, operation_id: str, task_type: str, **params: Any) -> dict[str, Any]:
+        """A queued consolidation or dream job by its operation ID (``task_type`` ``consolidation`` or ``dream``)."""
+        if task_type not in {"consolidation", "dream"}:
+            raise ValueError("task_type must be 'consolidation' or 'dream'")
+        params.setdefault("workspace_id", self.workspace_id)
+        params["task_type"] = task_type
+        return await self.request("GET", f"/v1/queue/operations/{_segment(operation_id)}", params=params)
+
+    async def peer_representation(self, peer_id: str, **params: Any) -> dict[str, Any]:
+        params.setdefault("workspace_id", self.workspace_id)
+        return await self.request("GET", f"/v1/peers/{_segment(peer_id)}/representation", params=params)
+
+    async def get_peer_card(self, peer_id: str, **params: Any) -> dict[str, Any]:
+        params.setdefault("workspace_id", self.workspace_id)
+        return await self.request("GET", f"/v1/peers/{_segment(peer_id)}/card", params=params)
+
+    async def upsert_peer_card(self, peer_id: str, content: str, **body: Any) -> dict[str, Any]:
+        body.update({"content": content, "workspace_id": body.get("workspace_id", self.workspace_id)})
+        return await self.request("POST", f"/v1/peers/{_segment(peer_id)}/card", json=body)
+
+    async def rebuild_peer_card(self, peer_id: str, **body: Any) -> dict[str, Any]:
+        body.setdefault("workspace_id", self.workspace_id)
+        return await self.request("POST", f"/v1/peers/{_segment(peer_id)}/card/rebuild", json=body)
+
+    async def review_peer_card(self, peer_id: str, **params: Any) -> dict[str, Any]:
+        params.setdefault("workspace_id", self.workspace_id)
+        return await self.request("POST", f"/v1/peers/{_segment(peer_id)}/card/review", params=params)
+
+    async def export_agent_bundle(self, agent_id: str) -> dict[str, Any]:
+        return await self.request("GET", f"/v1/agents/{_segment(agent_id)}/bundle")
+
+    async def import_agent_bundle(self, agent_id: str, bundle: dict[str, Any]) -> dict[str, Any]:
+        return await self.request("POST", f"/v1/agents/{_segment(agent_id)}/bundle", json=bundle)
+
+    async def list_webhooks(self, **params: Any) -> list[dict[str, Any]]:
+        return await self.request("GET", "/v1/webhooks", params=params)
 
     async def create_webhook(self, url: str, **body: Any) -> dict[str, Any]:
         body.update({"url": url, "workspace_id": body.get("workspace_id", self.workspace_id)})
         return await self.request("POST", "/v1/webhooks", json=body)
 
+    async def update_webhook(self, endpoint_id: str, **body: Any) -> dict[str, Any]:
+        return await self.request("PUT", f"/v1/webhooks/{_segment(endpoint_id)}", json=body)
+
+    async def delete_webhook(self, endpoint_id: str) -> dict[str, Any]:
+        return await self.request("DELETE", f"/v1/webhooks/{_segment(endpoint_id)}")
+
     async def test_webhook(self, **body: Any) -> dict[str, Any]:
         body.setdefault("workspace_id", self.workspace_id)
         return await self.request("POST", "/v1/webhooks/test", json=body)
 
-    async def get_peer_card(self, peer_id: str, **params: Any) -> dict[str, Any]:
-        params.setdefault("workspace_id", self.workspace_id)
-        return await self.request("GET", f"/v1/peers/{peer_id}/card", params=params)
-
-    async def upsert_peer_card(self, peer_id: str, content: str, **body: Any) -> dict[str, Any]:
-        body.update({"content": content, "workspace_id": body.get("workspace_id", self.workspace_id)})
-        return await self.request("POST", f"/v1/peers/{peer_id}/card", json=body)
-
-    async def export_agent_bundle(self, agent_id: str) -> dict[str, Any]:
-        return await self.request("GET", f"/v1/agents/{agent_id}/bundle")
-
+    async def webhook_deliveries(self, **params: Any) -> dict[str, Any]:
+        return await self.request("GET", "/v1/webhooks/deliveries", params=params)
 
 async def _async_sleep(seconds: float) -> None:
     import asyncio

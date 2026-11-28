@@ -2,14 +2,19 @@
 
 Official source package for Python clients integrating with HiveMem.
 
-## Install from this repository
+## Install
 
-The Python SDK is not published to PyPI; install it from a checkout of this repository (its
-`pyproject.toml` version is not a release number). The TypeScript SDK is the published client.
+The Python SDK (`hivemem-sdk`, import `hivemem_sdk`) is not published to PyPI. A release is a
+git tag `python-sdk-vX.Y.Z` of this repository (see [RELEASING.md](RELEASING.md)); install one
+with pip:
 
 ```bash
-pip install -e sdks/python
+pip install "hivemem-sdk @ git+https://github.com/ChefTaco/HiveMem@python-sdk-vX.Y.Z#subdirectory=sdks/python"
 ```
+
+Pin the tag, not `main`. From a checkout, `pip install -e sdks/python`. `hivemem_sdk.__version__`
+is the installed version. Its minor version names the TypeScript SDK
+(`@hivemagnus/hivemem-sdk`) release whose methods and options it covers: 1.4 covers 1.4.x.
 
 ## Quick start
 
@@ -57,5 +62,20 @@ while page["data"]:
     handle(page["data"])
     page = client.export_audit(after=page["nextCursor"], limit=200)
 ```
+
+## Methods
+
+`HiveMemClient` (sync) and `AsyncHiveMemClient` (async, every method awaitable) have the same
+methods. Each TypeScript SDK method has a snake_case counterpart (`exportAudit` is
+`export_audit`, `listConclusionsPage` is `list_conclusions_page`), which `tests/test_parity.py`
+checks. Python also has `batch_create_memories`, the session and webhook update and delete
+calls, text and hybrid search, chat and `schedule_dream`. Path IDs are percent-encoded, and an
+empty, `.` or `..` ID raises `ValueError`, so an ID cannot change the route. `headers` (a
+mapping, or a function returning one, called per attempt) adds headers to every request; it
+never replaces `Accept` or `Authorization`.
+
+`ContextPackage.to_openai()` uses the server's selected markdown context (`formatted_context`)
+verbatim, as the TypeScript SDK does; `to_anthropic()` joins the same messages into one user
+message.
 
 Configuration precedence: explicit constructor arguments, then `HIVEMEM_API_URL`, `HIVEMEM_TOKEN`/`HIVEMEM_MCP_TOKEN`, `HIVEMEM_WORKSPACE_ID`, `HIVEMEM_CA_FILE`, then local defaults. Non-loopback endpoints require HTTPS; certificate and hostname verification cannot be disabled, and redirects are never followed with bearer credentials.

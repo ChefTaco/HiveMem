@@ -12,15 +12,16 @@ import time
 _nonce_lock = threading.Lock()
 
 
-def sign_webhook_body(secret: str, body: bytes, *, timestamp: str, nonce: str) -> str:
-    signed = timestamp.encode("utf-8") + b"." + nonce.encode("utf-8") + b"." + body
+def sign_webhook_body(secret: str, body: bytes | str, *, timestamp: str, nonce: str) -> str:
+    raw = body.encode("utf-8") if isinstance(body, str) else body
+    signed = timestamp.encode("utf-8") + b"." + nonce.encode("utf-8") + b"." + raw
     return "sha256=" + hmac.new(secret.encode("utf-8"), signed, hashlib.sha256).hexdigest()
 
 
 def verify_webhook_signature(
     *,
     secret: str,
-    body: bytes,
+    body: bytes | str,
     signature: str,
     timestamp: str,
     nonce: str,
