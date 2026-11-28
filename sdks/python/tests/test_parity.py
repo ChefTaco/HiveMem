@@ -126,6 +126,61 @@ def test_path_ids_cannot_change_the_route() -> None:
     ]
 
 
+# Values for the other required arguments of methods that take an ID.
+_ARGUMENTS = {"content": "x", "task_type": "dream", "bundle": {}, "query": "q"}
+
+
+def _id_methods(cls: type) -> list[tuple[str, list[str]]]:
+    methods = []
+    for name in sorted(_public_methods(cls)):
+        parameters = [parameter for parameter in inspect.signature(getattr(cls, name)).parameters.values() if parameter.name != "self"]
+        # create_workspace sends its ID in the body, which the server validates; every other
+        # method that takes an ID first puts it in the path.
+        if name != "create_workspace" and parameters and parameters[0].name.endswith("_id") and parameters[0].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD:
+            others = [parameter.name for parameter in parameters[1:] if parameter.default is inspect.Parameter.empty and parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD]
+            methods.append((name, others))
+    return methods
+
+
+@pytest.mark.parametrize("bad_id", ["", ".", ".."])
+def test_dot_segment_ids_are_refused_before_any_request(bad_id: str) -> None:
+    # httpx removes dot segments: /v1/sessions/../chat would be POST /v1/chat.
+    seen, transport = _recording()
+    methods = _id_methods(HiveMemClient)
+    assert {"get_memory", "delete_memory", "get_session", "session_context", "session_chat", "get_queue_operation"} <= {name for name, _ in methods}
+    with HiveMemClient(base_url="https://hivemem.example", token="t", transport=transport) as client:
+        for name, others in methods:
+            with pytest.raises(ValueError):
+                getattr(client, name)(bad_id, *(_ARGUMENTS[other] for other in others))
+
+    async def run() -> None:
+        async with AsyncHiveMemClient(base_url="https://hivemem.example", token="t", transport=transport) as client:
+            for name, others in _id_methods(AsyncHiveMemClient):
+                with pytest.raises(ValueError):
+                    await getattr(client, name)(bad_id, *(_ARGUMENTS[other] for other in others))
+
+    asyncio.run(run())
+    assert seen == []
+
+
+def test_ids_with_dots_inside_still_work() -> None:
+    seen, transport = _recording()
+    with HiveMemClient(base_url="https://hivemem.example", token="t", transport=transport) as client:
+        client.get_session("...")
+        client.get_memory("v1.2")
+    assert [request.url.raw_path for request in seen] == [b"/v1/sessions/...", b"/v1/memories/v1.2?include_deleted=false"]
+
+
+def test_a_header_the_function_stops_returning_is_not_sent_again() -> None:
+    seen, transport = _recording()
+    returned = [{"traceparent": "00-first", "x-tenant": "t1"}, {"x-tenant": "t1"}]
+    with HiveMemClient(base_url="https://hivemem.example", token="own", transport=transport, headers=lambda: returned.pop(0)) as client:
+        client.health()
+        client.health()
+    assert [request.headers.get("traceparent") for request in seen] == ["00-first", None]
+    assert [request.headers.get("x-tenant") for request in seen] == ["t1", "t1"]
+
+
 def test_extra_headers_are_sent_but_never_replace_authorization_or_accept() -> None:
     seen, transport = _recording()
     calls = 0
@@ -141,7 +196,7 @@ def test_extra_headers_are_sent_but_never_replace_authorization_or_accept() -> N
         client.health()
         client.health()
     assert seen[0].headers["x-tenant"] == "t1"
-    assert [request.headers.get("traceparent") for request in seen[1:]] == ["00-trace-2", "00-trace-3"]
+    assert [request.headers.get("traceparent") for request in seen[1:]] == ["00-trace-1", "00-trace-2"]
     assert {request.headers["authorization"] for request in seen} == {"Bearer own"}
     assert {request.headers["accept"] for request in seen} == {"application/json"}
 

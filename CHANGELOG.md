@@ -32,8 +32,13 @@ release whose surface it covers (1.4 ⇔ `@hivemagnus/hivemem-sdk` 1.4.x).
   entry, because entries wrap the memory (`{"memory": {...}}`). `to_anthropic()` now joins those
   messages into one user message for a `{"messages": [...]}` context too (it returned the
   system-role messages unchanged).
-- Path IDs are percent-encoded, as in the TypeScript SDK, so an ID containing `/`, `?` or `..`
-  can no longer reach another route.
+- Path IDs are percent-encoded, as in the TypeScript SDK, so an ID containing `/` or `?` can no
+  longer reach another route. An ID that is empty, `.` or `..` raises `ValueError` before any
+  request: URL normalisation removes dot segments, so `session_chat("..")` used to reach
+  `POST /v1/chat` and `delete_memory("..")` `DELETE /v1`.
+- Client headers (`Authorization`, `X-Request-ID`, `headers=`) are sent per request instead of
+  being merged into the HTTP client's defaults, so a header the `headers` function stops
+  returning is no longer sent.
 - An error response whose JSON has no `detail` is reported with its HTTP reason (it was the
   text `None`); an empty body gives `HiveMem answered HTTP <status>`.
 

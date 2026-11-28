@@ -27,8 +27,15 @@ _IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
 
 
 def _segment(value: str) -> str:
-    """One path segment: an ID is percent-encoded, so ``/``, ``?`` or ``..`` cannot change the route."""
-    return quote(str(value), safe="")
+    """One path segment: an ID is percent-encoded, so ``/`` or ``?`` cannot change the route.
+
+    ``""``, ``.`` and ``..`` are refused: they are not IDs, and URL normalisation would remove
+    them as dot segments, sending the request to another route (``/v1/sessions/../chat``).
+    """
+    text = str(value)
+    if text in {"", ".", ".."}:
+        raise ValueError(f"HiveMem ID must not be empty, '.' or '..': {text!r}")
+    return quote(text, safe="")
 
 
 def _retry_after_seconds(response: httpx.Response) -> float | None:
@@ -155,6 +162,15 @@ class _BaseClient:
             headers["X-Request-ID"] = self.request_id_provider()
         return headers
 
+    def _with_headers(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """This attempt's request arguments, with the client's headers computed now.
+
+        They are sent per request, never merged into the client's defaults, so a header that the
+        ``headers`` function stops returning (or a cleared token) is not sent again. Headers passed
+        to ``request()`` itself win, as before.
+        """
+        return {**kwargs, "headers": {**self._headers(), **dict(kwargs.get("headers") or {})}}
+
     def _prepare_retry(self, method: str, kwargs: dict[str, Any], path: str = "") -> bool:
         """Add an Idempotency-Key to a POST when enabled; return whether the request may be retried."""
         method = method.upper()
@@ -212,7 +228,6 @@ class HiveMemClient(_BaseClient):
         super().__init__(**kwargs)
         self._client = httpx.Client(
             timeout=self.timeout,
-            headers=self._headers(),
             transport=transport,
             verify=self._tls_verify(),
             follow_redirects=False,
@@ -239,8 +254,7 @@ class HiveMemClient(_BaseClient):
                     self.token = refreshed
             if self.on_request:
                 self.on_request(method, self._url(path), kwargs)
-            self._client.headers.update(self._headers())
-            response = self._client.request(method, self._url(path), **kwargs)
+            response = self._client.request(method, self._url(path), **self._with_headers(kwargs))
             if self.on_response:
                 self.on_response(response)
             if response.status_code == 401 and self.token_provider and not reauthorized:
@@ -437,7 +451,6 @@ class AsyncHiveMemClient(_BaseClient):
         super().__init__(**kwargs)
         self._client = httpx.AsyncClient(
             timeout=self.timeout,
-            headers=self._headers(),
             transport=transport,
             verify=self._tls_verify(),
             follow_redirects=False,
@@ -464,8 +477,7 @@ class AsyncHiveMemClient(_BaseClient):
                     self.token = refreshed
             if self.on_request:
                 self.on_request(method, self._url(path), kwargs)
-            self._client.headers.update(self._headers())
-            response = await self._client.request(method, self._url(path), **kwargs)
+            response = await self._client.request(method, self._url(path), **self._with_headers(kwargs))
             if self.on_response:
                 self.on_response(response)
             if response.status_code == 401 and self.token_provider and not reauthorized:

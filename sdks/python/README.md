@@ -69,9 +69,10 @@ while page["data"]:
 methods. Each TypeScript SDK method has a snake_case counterpart (`exportAudit` is
 `export_audit`, `listConclusionsPage` is `list_conclusions_page`), which `tests/test_parity.py`
 checks. Python also has `batch_create_memories`, the session and webhook update and delete
-calls, text and hybrid search, chat and `schedule_dream`. Path IDs are percent-encoded, so an ID
-cannot change the route. `headers` (a mapping, or a function returning one, called per attempt)
-adds headers to every request; it never replaces `Accept` or `Authorization`.
+calls, text and hybrid search, chat and `schedule_dream`. Path IDs are percent-encoded, and an
+empty, `.` or `..` ID raises `ValueError`, so an ID cannot change the route. `headers` (a
+mapping, or a function returning one, called per attempt) adds headers to every request; it
+never replaces `Accept` or `Authorization`.
 
 `ContextPackage.to_openai()` uses the server's selected markdown context (`formatted_context`)
 verbatim, as the TypeScript SDK does; `to_anthropic()` joins the same messages into one user
