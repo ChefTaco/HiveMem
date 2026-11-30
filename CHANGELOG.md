@@ -1,8 +1,6 @@
 # Changelog
 
-## [Unreleased]
-
-Planned as 1.13.0 (minor).
+## [1.13.0] - 2026-11-30
 
 ### Upgrade notes
 
