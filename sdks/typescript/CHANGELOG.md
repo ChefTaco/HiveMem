@@ -4,6 +4,12 @@ All notable changes to `@hivemagnus/hivemem-sdk`.
 
 ## [Unreleased]
 
+### Added
+
+- `MemoryType` includes `self_knowledge` and `developmental` (HiveMem 1.13.0 or later).
+- `MemoryRelationship` and `MemoryRelationshipType`, and `MemoryRecord.relationships` and
+  `confidence_provenance`, typing fields the server already returns.
+
 ## [1.4.0] - 2026-11-26
 
 ### Fixed

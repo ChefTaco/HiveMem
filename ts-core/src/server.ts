@@ -1436,7 +1436,7 @@ export function createHiveMemHandler(options: HiveMemServerOptions = {}): HiveMe
       }
       const memoryGraphId = url.pathname.endsWith("/graph") ? pathId(url.pathname.slice(0, -"/graph".length), "/v1/memories/") : undefined;
       if (memoryGraphId && method === "GET") {
-        await sendJson(response, 200, store.memoryGraph(principal, memoryGraphId));
+        await sendJson(response, 200, store.memoryGraph(principal, memoryGraphId, url.searchParams.get("include_history") === "true"));
         return;
       }
       const memoryEndorseId = url.pathname.endsWith("/endorse") ? pathId(url.pathname.slice(0, -"/endorse".length), "/v1/memories/") : undefined;

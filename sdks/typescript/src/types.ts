@@ -1,5 +1,20 @@
 export type MemoryScope = "private" | "shared";
-export type MemoryType = "episodic" | "semantic" | "procedural";
+/**
+ * `self_knowledge` (what an agent believes about its own behaviour) and `developmental` (how it
+ * changed) need HiveMem 1.13.0 or later; an older server answers 422. The server never
+ * consolidates, reasons over or conflict-resolves them.
+ */
+export type MemoryType = "episodic" | "semantic" | "procedural" | "self_knowledge" | "developmental";
+/** Relationship types a memory may carry. Supersession is the `supersedes` field, not a relationship. */
+export type MemoryRelationshipType = "supports" | "contradicts" | "updates" | "duplicates" | "causes" | "part_of" | "derived_from" | "about_entity";
+
+export interface MemoryRelationship {
+  target_id: string;
+  type: MemoryRelationshipType;
+  /** 0-1; the server uses 1 when omitted. */
+  confidence?: number;
+  metadata?: Record<string, unknown>;
+}
 export type WebhookEventType =
   | "memory.created"
   | "session.created"
@@ -132,6 +147,9 @@ export interface MemoryRecord {
   supersedes?: string | null;
   superseded_by?: string | null;
   superseded_at?: string | null;
+  relationships?: MemoryRelationship[];
+  /** Each confidence the writer set, with who, when and why. */
+  confidence_provenance?: Array<Record<string, unknown>>;
   [key: string]: unknown;
 }
 

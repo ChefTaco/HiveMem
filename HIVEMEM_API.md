@@ -283,7 +283,7 @@ Store a new memory. The server embeds the text automatically — no local embedd
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `content` | string | **yes** | — | Memory text (1–50,000 chars) |
-| `type` | string | **yes** | — | `"episodic"`, `"semantic"`, or `"procedural"` |
+| `type` | string | **yes** | — | `"episodic"`, `"semantic"`, `"procedural"`, `"self_knowledge"`, or `"developmental"` (the last two since 1.13.0; see [Self-knowledge and developmental memories](#self-knowledge-and-developmental-memories)) |
 | `scope` | string | **yes** | — | `"private"` (only you) or `"shared"` (all agents) |
 | `source` | string | no | `"conversation"` | Origin: `conversation`, `research`, `observation`, `consolidation`, `user_feedback`, `skill`, `system` |
 | `confidence` | float | no | `0.8` | Confidence score 0.0–1.0 |
@@ -298,9 +298,9 @@ Store a new memory. The server embeds the text automatically — no local embedd
 | `expires_at` | datetime | no | `null` | ISO 8601 expiration timestamp |
 | `valid_from` / `valid_to` | datetime | no | `null` | Valid-time window for facts or procedures |
 | `observed_at` | datetime | no | `null` | When HiveMem or the source observed this memory |
-| `relationships` | object[] | no | `[]` | Links to other memories/entities using `supports`, `contradicts`, `updates`, `duplicates`, `causes`, `part_of`, `derived_from`, or `about_entity` |
-| `confidence_reason` | string | no | `null` | Reason stored with the initial confidence provenance event |
-| `supersedes` | string | no | `null` | UUID of memory this replaces |
+| `relationships` | object[] | no | `[]` | Links `{target_id, type, confidence (default 1), metadata}` to other memories/entities using `supports`, `contradicts`, `updates`, `duplicates`, `causes`, `part_of`, `derived_from`, or `about_entity` |
+| `confidence_reason` | string | no | `null` | Reason stored with the initial confidence provenance event (`initial_create` when omitted) |
+| `supersedes` | string | no | `null` | ID of a memory this replaces, in the same workspace and writable by the caller. That memory gets `superseded_by` and `superseded_at` and leaves current recall; read it with `include_history=true`. Supersession is this field, not a relationship type, and can be set only at create |
 | `embedding` | float[] | no | auto-computed | 768-dim vector (for backward compat; omit to let server embed) |
 
 **Example:**
@@ -365,6 +365,57 @@ The same deduplication behavior is applied item-by-item for `POST /v1/memories/b
 
 ---
 
+### Self-knowledge and developmental memories
+
+Since 1.13.0 two memory types record what an agent learns about itself:
+
+- `self_knowledge`: a belief about the agent's own behaviour, held with the `confidence` its
+  writer gave it (for example "I read sources in the order given").
+- `developmental`: an event in how the agent changed (a study, a promotion, a rollback, a
+  refutation).
+
+They are written, read, searched (`type` filter) and browsed like any memory, and every
+retrieval response carries the record's `type`, `confidence` and `confidence_provenance`, so a
+client can always tell a self-assessment from an established fact. HiveMem never treats them
+as facts:
+
+- Consolidation, dream, representation and session-summary reasoning skip them: they are never
+  turned into conclusions, merged into semantic memory, promoted or rescored. Their type,
+  confidence and provenance stay as written; only their writer changes them.
+- A `contradicts` relationship from or to one of them stays a relationship. It is not recorded
+  as a conflict to resolve (the conflict inbox, `GET /v1/conflicts`), and the
+  `conflict_scan` job result counts it as `reflective_contradictions`.
+
+They are stored in the episodic collections of their scope (`shared_episodic`,
+`<agent>_private_episodic`) with their type in the payload, so the collection set, backups and
+agent rename are unchanged. A server older than 1.13.0 reads them as `episodic`.
+
+**Recording a belief and its lineage.** Send `Idempotency-Key` on each create so a retry
+replays instead of writing twice:
+
+```http
+POST /v1/memories
+Idempotency-Key: dev:rev-2
+
+{"content": "I read sources in the order given, which misses later amendments.",
+ "type": "self_knowledge", "scope": "private", "confidence": 0.4,
+ "confidence_reason": "forecast missed 3 of 10 scored tasks",
+ "metadata": {"source_revision": "rev-2", "task_id": "task-3"},
+ "supersedes": "<earlier belief id>",
+ "relationships": [{"target_id": "<earlier belief id>", "type": "contradicts", "confidence": 0.8, "metadata": {}}]}
+```
+
+Links can also be added after the write with `PUT /v1/memories/{id}` and
+`{"relationships": [...]}`, which replaces the whole list (read the memory first to keep its
+existing edges). Use `supports`, `contradicts` and `derived_from` for evidence, and the
+`supersedes` field (at create) for a newer version of a belief; `updates` is the relationship
+form of "newer version of" when the older record should stay current. Read the lineage back
+with `GET /v1/memories/{id}/graph?include_history=true` and the older version with
+`GET /v1/memories/{older id}?include_history=true` (its `superseded_by` names the successor).
+A confidence change with `PUT` and `confidence_reason` is appended to `confidence_provenance`.
+
+---
+
 ### Episodes And Messages
 
 ```http
@@ -376,7 +427,7 @@ POST /v1/episodes/{episode_id}/messages
 
 Episodes are optional chronological ingest primitives for clients that want to preserve raw message order before extracting memories. Appending a message stores the raw record in `_episodes`; when `produce_memory=true` (default), HiveMem enqueues a `message_extract` job that creates an ordinary private memory and links it back to the message.
 
-Message bodies accept `role`, `content`, optional `speaker_id`, `observed_at`, metadata, and `memory_type` (`episodic`, `semantic`, or `procedural`).
+Message bodies accept `role`, `content`, optional `speaker_id`, `observed_at`, metadata, and `memory_type` (`episodic`, `semantic`, `procedural`, `self_knowledge`, or `developmental`).
 
 ---
 
@@ -394,7 +445,7 @@ Deterministic local retrieval shared with the context API. The default path rank
 | --- | --- | --- | --- | --- |
 | `query` | string | * | — | Natural language search query |
 | `scope` | string | no | both | `"private"` or `"shared"` |
-| `type` | string | no | both | `"episodic"`, `"semantic"`, or `"procedural"` |
+| `type` | string | no | all | `"episodic"`, `"semantic"`, `"procedural"`, `"self_knowledge"`, or `"developmental"` |
 | `agent_filter` | string | no | — | Filter by origin agent_id |
 | `agent_id` | string | no | — | Filter by origin agent_id; must match `^[a-z0-9_-]{2,32}$` (otherwise `422`) |
 | `from_self` | bool | no | — | `true`=own only, `false`=others only |
@@ -522,7 +573,7 @@ Only the memory owner can update, and only with workspace write access where the
 | `valid_from` / `valid_to` | datetime | New valid-time window |
 | `observed_at` | datetime | New observation timestamp |
 | `relationships` | object[] | Replace explicit relationship edges |
-| `confidence_reason` | string | Reason stored with the confidence provenance event |
+| `confidence_reason` | string | Reason stored with the confidence provenance event; a changed `confidence` appends `{at, actor_agent_id, old_confidence, new_confidence, reason, source}` (reason `update` when omitted) |
 
 **Response (200):** Updated `MemoryRecord`.
 
@@ -559,7 +610,7 @@ Paginated browsing with filters (no semantic search).
 | Query Param | Type | Default | Description |
 | --- | --- | --- | --- |
 | `scope` | string | both | `"private"` or `"shared"` |
-| `type` | string | both | `"episodic"`, `"semantic"`, or `"procedural"` |
+| `type` | string | all | `"episodic"`, `"semantic"`, `"procedural"`, `"self_knowledge"`, or `"developmental"` |
 | `agent_id` | string | — | Filter by origin agent (`^[a-z0-9_-]{2,32}$`; invalid values return `422`) |
 | `tags` | string[] | — | Filter by tags |
 | `workspace_id` | string | `default` | Filter to a workspace; use `*` for all readable workspaces |
@@ -620,7 +671,7 @@ GET /v1/memories/{memory_id}/graph
 
 `GET /v1/graph/neighborhood` accepts either `entity_id` or `memory_id`, plus `workspace_id` and `limit`, and returns graph `nodes`/`edges` suitable for dashboard visualization.
 
-`GET /v1/memories/{memory_id}/graph` returns explicit relationship edges stored directly on a memory record, separate from the entity/relation graph index.
+`GET /v1/memories/{memory_id}/graph` returns explicit relationship edges stored directly on a memory record, separate from the entity/relation graph index. With `include_history=true` the anchor may itself be superseded, superseded (never deleted or expired) memories appear as nodes, and each `supersedes` field is drawn as an edge of type `supersedes`, so one request returns a memory's lineage.
 
 ---
 

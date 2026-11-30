@@ -2,6 +2,46 @@
 
 ## [Unreleased]
 
+Planned as 1.13.0 (minor).
+
+### Upgrade notes
+
+- Migrations: none. The storage format is unchanged (`managed-format-1` is still the latest).
+  The new memory types reuse the episodic collections, so no collection is created or renamed
+  and backups, containment checks and agent rename are unchanged.
+- Existing memories and clients are unaffected: the three original types behave as before.
+  A client that sends `self_knowledge` or `developmental` to an older server gets `422`.
+- Downgrade: a server older than 1.13.0 reads `self_knowledge` and `developmental` memories as
+  `episodic` (their payload keeps the real type), and its reasoning jobs may read them again.
+- Agent records (`GET /v1/agents`, `GET /v1/agents/{id}`) list `memory_counts` for all five
+  types in both scopes, with zeros (new keys such as `private_self_knowledge`).
+
+### Added
+
+- Memory types `self_knowledge` (an agent's belief about its own behaviour) and `developmental`
+  (an event in how it changed), accepted wherever a memory type is: create, batch create,
+  episode messages, search and browse `type` filters, conflict queries, workspace import, the
+  browser contract and `docs/openapi.json`. Retrieval returns them with `type`, `confidence` and
+  `confidence_provenance`, so they are never mistaken for established fact.
+- Consolidation, dream, representation and session-summary reasoning skip both types: they are
+  never turned into conclusions, merged, promoted or rescored, and keep the confidence and
+  provenance their writer gave them. The scheduled consolidation scan ignores them too.
+- A `contradicts` relationship from or to a self-knowledge or developmental memory is kept as a
+  relationship and is not opened as a conflict to resolve; the `conflict_scan` result counts it
+  as `reflective_contradictions`.
+- `GET /v1/memories/{id}/graph?include_history=true` returns a memory's lineage: superseded
+  versions as nodes and `supersedes` edges drawn from the `supersedes` field.
+- HIVEMEM_API.md documents the flow: create with `Idempotency-Key`, `relationships` (supports,
+  contradicts, derived_from, with confidence) and `supersedes`, then read the lineage back.
+
+### Fixed
+
+- `confidence_reason` on create and update is no longer ignored. Every new memory starts its
+  `confidence_provenance` with the documented initial event (reason `initial_create` unless
+  given), and a `PUT` that changes `confidence` appends `{at, actor_agent_id, old_confidence,
+  new_confidence, reason, source}` instead of leaving no trace. Agent rename moves those actor
+  IDs to the new agent ID with the rest of its records.
+
 ### Python SDK 1.4.0
 
 The Python SDK now has a release version: `pyproject.toml` and `hivemem_sdk.__version__` say
@@ -22,6 +62,9 @@ release whose surface it covers (1.4 ⇔ `@hivemagnus/hivemem-sdk` 1.4.x).
 - `headers=` adds headers to every request (a mapping, or a function called per attempt), like
   the TypeScript `headers` option. It never replaces `Accept` or `Authorization`.
 - `sign_webhook_body()` and `verify_webhook_signature()` accept a `str` body as well as `bytes`.
+- `hivemem_sdk.models.MemoryType`, `MEMORY_TYPES`, `REFLECTIVE_MEMORY_TYPES` and
+  `RelationshipType`, including the 1.13.0 `self_knowledge` and `developmental` types; a parity
+  test keeps them equal to the TypeScript SDK's unions.
 - A parity test fails when a TypeScript SDK method has no Python counterpart, when the sync and
   async clients differ, or when `__version__` and `pyproject.toml` disagree.
 

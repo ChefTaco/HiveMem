@@ -4,7 +4,7 @@ import { z } from "zod";
 const object = z.record(z.string(), z.unknown());
 const nullableText = z.string().nullable();
 const scope = z.enum(["private", "shared"]);
-const type = z.enum(["episodic", "semantic", "procedural"]);
+const type = z.enum(["episodic", "semantic", "procedural", "self_knowledge", "developmental"]);
 export const MemorySourceSchema = z.enum([
   "conversation", "research", "observation", "consolidation", "user_feedback", "skill", "system",
 ]);
@@ -21,6 +21,7 @@ export const MemoryUpdateSchema = z.object({
   workspace_id: z.string().min(1).optional(), session_id: nullableText.optional(),
   expires_at: nullableText.optional(), valid_from: nullableText.optional(), valid_to: nullableText.optional(),
   observed_at: nullableText.optional(), relationships: z.array(relationship).optional(),
+  confidence_reason: nullableText.optional(),
 });
 export const MemoryWriteSchema = MemoryUpdateSchema.extend({
   content: z.string().trim().min(1), type, scope,

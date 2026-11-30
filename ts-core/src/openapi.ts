@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { actorCredentialSchema } from "./actor-credentials.js";
 import { memoryBrowserSchemas } from "./browser-memory-contracts.js";
+import { memoryTypes } from "./validation.js";
 import { HiveAuditPageSchema, HiveAuditRecordSchema } from "./audit-export.js";
 import { HiveEventPageSchema, HiveEventSchema } from "./hive-events.js";
 
@@ -412,16 +413,21 @@ export function buildHiveMemOpenApiSpec(): Record<string, unknown> {
           { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 500 } },
           { name: "workspace_id", in: "query", schema: { type: "string" } },
           { name: "scope", in: "query", schema: { enum: ["private", "shared"] } },
+          { name: "type", in: "query", schema: { enum: [...memoryTypes] } },
           { name: "agent_id", in: "query", schema: { type: "string", pattern: "^[a-z0-9_-]{2,32}$" } },
         ] },
       },
       "/v1/memories/{id}": {
-        get: browserOperation("Get memory", "MemoryRecord"),
+        get: { ...browserOperation("Get memory; include_history=true also returns a superseded version", "MemoryRecord"), parameters: [
+          { name: "include_history", in: "query", schema: { type: "boolean" } },
+        ] },
         put: browserOperation("Update memory", "MemoryRecord", "MemoryUpdate"),
         delete: { summary: "Delete memory", security: [{ bearerAuth: [] }], responses: { "204": { description: "Deleted" } } },
       },
       "/v1/memories/search": { post: browserOperation("Search memories", "MemorySearchResponse", "MemorySearchRequest") },
-      "/v1/memories/{id}/graph": { get: browserOperation("Read permitted memory graph", "Graph") },
+      "/v1/memories/{id}/graph": { get: { ...browserOperation("Read permitted memory graph; include_history=true adds superseded versions and supersedes edges", "Graph"), parameters: [
+        { name: "include_history", in: "query", schema: { type: "boolean" } },
+      ] } },
       "/v1/memories/conflicts": {
         post: {
           ...browserOperation(
@@ -440,7 +446,7 @@ export function buildHiveMemOpenApiSpec(): Record<string, unknown> {
                     content: { type: "string", minLength: 1 },
                     workspace_id: { type: "string" },
                     scope: { enum: ["private", "shared"] },
-                    type: { enum: ["episodic", "semantic", "procedural"] },
+                    type: { enum: [...memoryTypes] },
                     limit: { type: "number" },
                   },
                 },

@@ -85,6 +85,7 @@ import {
   memoryScopes,
   memorySources,
   jobStatuses,
+  isReflectiveMemoryType,
   memoryTypes,
   optionalBoolean,
   optionalJsonObject,
@@ -388,7 +389,13 @@ function parseMemoryCreate(body: unknown): MemoryCreate {
     observed_at: optionalNullableString(raw.observed_at, "observed_at") ?? null,
     relationships: parseRelationships(raw.relationships),
     supersedes: optionalNullableString(raw.supersedes, "supersedes") ?? null,
+    confidence_reason: optionalNullableString(raw.confidence_reason, "confidence_reason") ?? null,
   };
+}
+
+/** One `confidence_provenance` entry: who set the confidence, from what, and why. */
+function confidenceProvenance(principal: AuthPrincipal, at: string, oldConfidence: number | null, newConfidence: number, reason: string): JsonObject {
+  return { at, actor_agent_id: principal.agentId, old_confidence: oldConfidence, new_confidence: newConfidence, reason, source: "api" };
 }
 
 function parseMemoryUpdate(body: unknown): MemoryUpdate {
@@ -423,6 +430,8 @@ function parseMemoryUpdate(body: unknown): MemoryUpdate {
   const observedAt = optionalNullableString(raw.observed_at, "observed_at");
   if (observedAt !== undefined) update.observed_at = observedAt;
   if (raw.relationships !== undefined) update.relationships = parseRelationships(raw.relationships);
+  const confidenceReason = optionalNullableString(raw.confidence_reason, "confidence_reason");
+  if (confidenceReason !== undefined) update.confidence_reason = confidenceReason;
   return update;
 }
 
@@ -1342,7 +1351,7 @@ export class InMemoryHiveMemStore {
 
   createMemory(principal: AuthPrincipal, body: unknown): MemoryRecord {
     this.ensureAgent(principal.agentId);
-    const parsed = parseMemoryCreate(body);
+    const { confidence_reason: confidenceReason, ...parsed } = parseMemoryCreate(body);
     this.assertWorkspacePermission(principal, parsed.workspace_id ?? "default", "write");
     const timestamp = nowIso();
     const superseded = parsed.supersedes ? this.getMemory(principal, parsed.supersedes) : null;
@@ -1371,7 +1380,8 @@ export class InMemoryHiveMemStore {
       valid_to: parsed.valid_to ?? null,
       observed_at: parsed.observed_at ?? null,
       relationships: parsed.relationships ?? [],
-      confidence_provenance: [],
+      // The documented initial provenance event, with the writer's reason when it gave one.
+      confidence_provenance: [confidenceProvenance(principal, timestamp, null, parsed.confidence ?? 0.8, confidenceReason || "initial_create")],
       supersedes: parsed.supersedes ?? null,
       superseded_by: null,
       superseded_at: null,
@@ -1401,7 +1411,7 @@ export class InMemoryHiveMemStore {
         idempotency_key: "conflict_scan:" + record.id,
       });
     }
-    if (record.session_id) {
+    if (record.session_id && !isReflectiveMemoryType(record.type)) {
       for (const taskType of ["representation", "summary"] as const) {
         this.enqueueJob({
           task_type: taskType,
@@ -1534,18 +1544,24 @@ export class InMemoryHiveMemStore {
   updateMemory(principal: AuthPrincipal, id: string, body: unknown): MemoryRecord {
     const memory = this.getMemory(principal, id);
     assertCanWrite(memory, principal);
-    const update = parseMemoryUpdate(body);
+    const { confidence_reason: confidenceReason, ...update } = parseMemoryUpdate(body);
     // As with sessions and webhooks: changing a record needs write access where it lives, and
     // moving it needs write access to (and a token that permits) the destination workspace.
     this.assertWorkspacePermission(principal, memory.workspace_id, "write");
     if (update.workspace_id !== undefined && update.workspace_id !== memory.workspace_id) this.assertWorkspacePermission(principal, update.workspace_id, "write");
+    const timestamp = nowIso();
+    const confidenceChanged = update.confidence !== undefined && update.confidence !== memory.confidence;
     const updated: MemoryRecord = {
       ...memory,
       ...update,
       metadata: update.metadata ?? memory.metadata,
       tags: update.tags ?? memory.tags,
-      updated_at: nowIso(),
+      updated_at: timestamp,
       effective_confidence: update.confidence ?? memory.effective_confidence,
+      // A confidence change is appended to the history, never written over it.
+      confidence_provenance: confidenceChanged
+        ? [...memory.confidence_provenance, confidenceProvenance(principal, timestamp, memory.confidence, update.confidence!, confidenceReason || "update")]
+        : memory.confidence_provenance,
     };
     this.memories.set(id, updated);
     this.queuePersistence();
@@ -1875,14 +1891,15 @@ export class InMemoryHiveMemStore {
       sources: memorySources,
     };
   }
-  graphNeighborhood(principal: AuthPrincipal, params: URLSearchParams): GraphNeighborhoodResponse {
+  graphNeighborhood(principal: AuthPrincipal, params: URLSearchParams, includeHistory = false): GraphNeighborhoodResponse {
     const workspaceId = params.get("workspace_id") ?? "default";
     this.assertWorkspacePermission(principal, workspaceId, "read");
     const memoryId = params.get("memory_id");
     const entityId = params.get("entity_id");
     const limit = clampLimit(Number.parseInt(params.get("limit") ?? "40", 10) || 40, 40, 120);
+    // History adds superseded versions, never deleted or expired ones (as getMemory does).
     const readable = [...this.memories.values()]
-      .filter((memory) => this.currentMemory(memory))
+      .filter((memory) => includeHistory ? !memory.deleted_at && !(memory.expires_at && Date.parse(memory.expires_at) <= Date.now()) : this.currentMemory(memory))
       .filter((memory) => canRead(memory, principal))
       .filter((memory) => workspaceId === "*" || memory.workspace_id === workspaceId)
       .sort((left, right) => right.updated_at.localeCompare(left.updated_at));
@@ -1890,7 +1907,8 @@ export class InMemoryHiveMemStore {
     let selected = readable;
     if (memoryId) {
       const seed = byId.get(memoryId);
-      selected = seed ? [seed, ...seed.relationships.map((relationship) => byId.get(relationship.target_id)).filter((memory): memory is MemoryRecord => Boolean(memory))] : [];
+      const linked = seed ? [...seed.relationships.map((relationship) => relationship.target_id), ...(seed.supersedes ? [seed.supersedes] : [])] : [];
+      selected = seed ? [seed, ...linked.map((id) => byId.get(id)).filter((memory): memory is MemoryRecord => Boolean(memory))] : [];
     } else if (entityId) {
       selected = readable.filter((memory) => graphEntities(memory).some((entity) => entity.id === entityId));
     }
@@ -1933,6 +1951,25 @@ export class InMemoryHiveMemStore {
           observed_at: memory.observed_at,
           superseded_by: memory.superseded_by,
           metadata: relationship.metadata,
+        });
+      }
+      // Supersession is a field, not a relationship; the graph shows it as a `supersedes` edge
+      // whenever the superseded version is visible (only with history: it is no longer current).
+      const previous = memory.supersedes ? byId.get(memory.supersedes) : undefined;
+      if (previous) {
+        nodes.set(previous.id, memoryGraphNode(previous));
+        const edgeId = memory.id + ":supersedes:" + previous.id;
+        edges.set(edgeId, {
+          id: edgeId,
+          source: memory.id,
+          target: previous.id,
+          type: "supersedes",
+          confidence: 1,
+          valid_from: memory.valid_from,
+          valid_to: memory.valid_to,
+          observed_at: memory.observed_at,
+          superseded_by: memory.superseded_by,
+          metadata: { superseded_at: previous.superseded_at },
         });
       }
     }
@@ -2039,9 +2076,14 @@ export class InMemoryHiveMemStore {
     };
   }
 
-  memoryGraph(principal: AuthPrincipal, memoryId: string): GraphNeighborhoodResponse {
-    const memory = this.getMemory(principal, memoryId);
-    return this.graphNeighborhood(principal, new URLSearchParams({ memory_id: memory.id, workspace_id: memory.workspace_id }));
+  /**
+   * Explicit relationships of one memory. With `includeHistory`, superseded (not deleted or
+   * expired) memories are nodes too and `supersedes` edges are drawn from each memory's
+   * `supersedes` field, so a memory's lineage can be read in one request.
+   */
+  memoryGraph(principal: AuthPrincipal, memoryId: string, includeHistory = false): GraphNeighborhoodResponse {
+    const memory = this.getMemory(principal, memoryId, includeHistory);
+    return this.graphNeighborhood(principal, new URLSearchParams({ memory_id: memory.id, workspace_id: memory.workspace_id }), includeHistory);
   }
 
   endorseMemory(principal: AuthPrincipal, memoryId: string, body: unknown): Record<string, unknown> {
@@ -2366,7 +2408,7 @@ export class InMemoryHiveMemStore {
       const id = requiredString(item.id, `memories[${index}].id`);
       if (id.length > 256) throw new ValidationError(`memories[${index}].id is longer than 256 characters`);
       requiredString(item.agent_id, `memories[${index}].agent_id`);
-      parseEnum(item.type, `memories[${index}].type`, ["episodic", "semantic", "procedural"] as const);
+      parseEnum(item.type, `memories[${index}].type`, memoryTypes);
       parseEnum(item.scope, `memories[${index}].scope`, ["private", "shared"] as const);
       for (const field of ["created_at", "updated_at"] as const) {
         if (typeof item[field] !== "string" || !Number.isFinite(Date.parse(item[field]))) throw new ValidationError(`memories[${index}].${field} must be a timestamp`);
@@ -3394,7 +3436,8 @@ export class InMemoryHiveMemStore {
   }
 
   private memoryCountsForAgent(agentId: string): Record<string, number> {
-    const counts: Record<string, number> = { private_episodic: 0, private_semantic: 0, private_procedural: 0, shared_episodic: 0, shared_semantic: 0, shared_procedural: 0 };
+    const counts: Record<string, number> = {};
+    for (const scope of memoryScopes) for (const type of memoryTypes) counts[scope + "_" + type] = 0;
     for (const memory of this.memories.values()) {
       if (memory.agent_id !== agentId || memory.deleted_at) continue;
       const key = memory.scope + "_" + memory.type;
@@ -3966,7 +4009,7 @@ export class InMemoryHiveMemStore {
       const cursor = this.operations.get('scheduler:cursor');
       if (interval > 0 && (!cursor || Date.now() - Number(cursor.scanned_at) >= interval)) {
         const groups = new Map<string, MemoryRecord[]>();
-        for (const memory of this.memories.values()) if (this.currentMemory(memory)) { const key = memory.agent_id + ':' + memory.workspace_id; const batch = groups.get(key) ?? []; batch.push(memory); groups.set(key, batch); }
+        for (const memory of this.memories.values()) if (!isReflectiveMemoryType(memory.type) && this.currentMemory(memory)) { const key = memory.agent_id + ':' + memory.workspace_id; const batch = groups.get(key) ?? []; batch.push(memory); groups.set(key, batch); }
         for (const [key, memories] of groups) {
           const watermark = memories.map((memory) => memory.id + ':' + memory.updated_at).sort().join('|');
           if (this.operations.get('scheduler:' + key)?.watermark === watermark) continue;
@@ -4061,15 +4104,19 @@ export class InMemoryHiveMemStore {
       case "conflict_scan": {
         const memory = typeof job.payload.memory_id === "string" ? this.memories.get(job.payload.memory_id) : null;
         let conflicts = 0;
+        let kept = 0;
         if (memory && !memory.deleted_at) for (const relation of memory.relationships) {
           const target = this.memories.get(relation.target_id);
           if (relation.type !== "contradicts" || !target || target.deleted_at || target.workspace_id !== memory.workspace_id) continue;
+          // A self-knowledge or developmental record that contradicts another record is evidence,
+          // not a fact conflict to resolve: the `contradicts` relationship is the record of it.
+          if (isReflectiveMemoryType(memory.type) || isReflectiveMemoryType(target.type)) { kept++; continue; }
           const id = "conflict:" + [memory.id, target.id].sort().join(":");
           if (!this.operations.has(id)) this.operations.set(id, { id, kind: "conflict", workspace_id: memory.workspace_id, memory_ids: [memory.id, target.id], resolved: false, created_at: nowIso() });
           conflicts++;
         }
         this.queuePersistence();
-        return { status: "completed", conflict_count: conflicts };
+        return { status: "completed", conflict_count: conflicts, ...(kept ? { reflective_contradictions: kept } : {}) };
       }
       case "dream":
         return this.executeDream(job);
@@ -4198,6 +4245,7 @@ export class InMemoryHiveMemStore {
     return [...this.memories.values()]
       .filter((memory) => memory.session_id === sessionId)
       .filter((memory) => memory.agent_id === owner)
+      .filter((memory) => !isReflectiveMemoryType(memory.type))
       .filter((memory) => this.currentMemory(memory))
       .filter((memory) => workspaceId === "*" || memory.workspace_id === workspaceId || (workspaceId === "default" && memory.workspace_id === "default"))
       .sort((left, right) => left.created_at.localeCompare(right.created_at))
@@ -4214,7 +4262,8 @@ export class InMemoryHiveMemStore {
       const wanted = new Set(rawIds);
       const memories = [...this.memories.values()].filter(memory => wanted.has(memory.id) && memory.agent_id === job.owner_agent_id && memory.workspace_id === job.workspace_id && this.currentMemory(memory));
       if (memories.length !== wanted.size) throw new ForbiddenError('Queued sources are no longer current owned memories in the job workspace');
-      return memories.sort((left, right) => left.created_at.localeCompare(right.created_at));
+      // Reasoning never reads self-knowledge or developmental records (see reflectiveMemoryTypes).
+      return memories.filter((memory) => !isReflectiveMemoryType(memory.type)).sort((left, right) => left.created_at.localeCompare(right.created_at));
     }
     if (job.session_id) return this.ownedSessionMemories(job.owner_agent_id, job.session_id, job.workspace_id);
     return [];

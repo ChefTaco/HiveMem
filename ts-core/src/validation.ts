@@ -82,7 +82,16 @@ export function parseEnum<T extends string>(value: JsonValue | undefined, name: 
 }
 
 export const memoryScopes = ["private", "shared"] as const satisfies readonly MemoryScope[];
-export const memoryTypes = ["episodic", "semantic", "procedural"] as const satisfies readonly MemoryType[];
+export const memoryTypes = ["episodic", "semantic", "procedural", "self_knowledge", "developmental"] as const satisfies readonly MemoryType[];
+/**
+ * Memory types an agent writes about itself. They keep the type, confidence and provenance their
+ * writer gave them: automatic reasoning and consolidation never read them, and a `contradicts`
+ * edge to or from one stays a relationship instead of becoming a conflict to resolve.
+ */
+export const reflectiveMemoryTypes = ["self_knowledge", "developmental"] as const satisfies readonly MemoryType[];
+export function isReflectiveMemoryType(type: MemoryType): boolean {
+  return (reflectiveMemoryTypes as readonly MemoryType[]).includes(type);
+}
 export const memorySources = ["conversation", "research", "observation", "consolidation", "user_feedback", "skill", "system"] as const satisfies readonly MemorySource[];
 export const sensitivities = ["public", "internal", "sensitive", "restricted"] as const satisfies readonly Sensitivity[];
 export const redactionPolicies = ["none", "redact", "exclude"] as const satisfies readonly RedactionPolicy[];
