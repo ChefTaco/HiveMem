@@ -20,7 +20,7 @@ This project was extracted from Hive with its migration history and client proto
 
 HiveMem is the shared long-term memory layer for autonomous agents, IDE tools, CLIs, and runtime integrations. Instead of making every client reinvent embeddings, retrieval, deduplication, provenance, and access control, HiveMem gives them one secure, server-side system for remembering facts, preferences, incidents, and derived conclusions.
 
-The production runtime is the strict TypeScript core in [`ts-core/`](ts-core), backed by Qdrant — it stores, retrieves, and deduplicates episodic, semantic, and procedural memories across agents with provenance tracking, scope isolation, and server-side embedding. The old FastAPI/Python service has been removed; Python remains only for SDK/plugin tooling.
+The production runtime is the strict TypeScript core in [`ts-core/`](ts-core), backed by Qdrant — it stores, retrieves, and deduplicates episodic, semantic, and procedural memories, plus an agent's self-knowledge and developmental records, across agents with provenance tracking, scope isolation, and server-side embedding. The old FastAPI/Python service has been removed; Python remains only for SDK/plugin tooling.
 
 **Read next:** [API reference](HIVEMEM_API.md) · [Architecture](APP_ARCHITECTURE.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 

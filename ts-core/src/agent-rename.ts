@@ -196,6 +196,10 @@ export function applyAgentRename(snapshot: HiveMemSnapshot, from: string, to: st
       next = { ...next, endorsed_by: endorsed, opposed_by: opposed };
       count("endorsements", true);
     }
+    // Confidence history names who set each value; it follows the rename like the owner does.
+    if ((next.confidence_provenance ?? []).some((entry) => entry.actor_agent_id === from)) {
+      next = { ...next, confidence_provenance: next.confidence_provenance.map((entry) => entry.actor_agent_id === from ? { ...entry, actor_agent_id: to } : entry) };
+    }
     return next;
   });
   const sessions = snapshot.sessions.map((session) => { const [next, did] = swap(session, ["owner_agent_id"], from, to); count("sessions", did); return next; });

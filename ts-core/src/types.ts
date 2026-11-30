@@ -3,7 +3,13 @@ export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue
 export type JsonObject = { [key: string]: JsonValue };
 
 export type MemoryScope = "private" | "shared";
-export type MemoryType = "episodic" | "semantic" | "procedural";
+/**
+ * `self_knowledge` is what an agent believes about its own behaviour, with the confidence the
+ * writer gave it; `developmental` records how the agent changed (a study, a promotion, a
+ * rollback). Neither is established fact: consolidation, reasoning and conflict detection leave
+ * them as written (see `reflectiveMemoryTypes`).
+ */
+export type MemoryType = "episodic" | "semantic" | "procedural" | "self_knowledge" | "developmental";
 export type MemorySource =
   | "conversation"
   | "research"
@@ -95,6 +101,8 @@ export interface MemoryUpdate {
   valid_to?: string | null;
   observed_at?: string | null;
   relationships?: MemoryRelationship[];
+  /** Why `confidence` changed; recorded in the memory's `confidence_provenance`. */
+  confidence_reason?: string | null;
 }
 
 export interface SearchRequest {

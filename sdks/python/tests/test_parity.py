@@ -287,3 +287,20 @@ def test_webhook_helpers_accept_text_bodies() -> None:
     signature = sign_webhook_body("secret", '{"event":"memory.created"}', timestamp=timestamp, nonce="n1")
     assert signature == sign_webhook_body("secret", b'{"event":"memory.created"}', timestamp=timestamp, nonce="n1")
     assert verify_webhook_signature(secret="secret", body='{"event":"memory.created"}', signature=signature, timestamp=timestamp, nonce="n1")
+
+
+def _ts_union(name: str) -> tuple[str, ...]:
+    source = (TS_SOURCE / "types.ts").read_text(encoding="utf-8")
+    match = re.search(r"export type " + name + r" = ([^;]+);", source)
+    assert match, name
+    return tuple(re.findall(r'"([^"]+)"', match.group(1)))
+
+
+def test_memory_and_relationship_types_match_the_typescript_sdk() -> None:
+    from hivemem_sdk.models import MEMORY_TYPES, REFLECTIVE_MEMORY_TYPES, RelationshipType
+
+    from typing import get_args
+
+    assert MEMORY_TYPES == _ts_union("MemoryType")
+    assert set(REFLECTIVE_MEMORY_TYPES) <= set(MEMORY_TYPES)
+    assert get_args(RelationshipType) == _ts_union("MemoryRelationshipType")

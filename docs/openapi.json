@@ -1173,7 +1173,9 @@
                   "enum": [
                     "episodic",
                     "semantic",
-                    "procedural"
+                    "procedural",
+                    "self_knowledge",
+                    "developmental"
                   ],
                   "type": "string"
                 },
@@ -1455,7 +1457,9 @@
                   "enum": [
                     "episodic",
                     "semantic",
-                    "procedural"
+                    "procedural",
+                    "self_knowledge",
+                    "developmental"
                   ],
                   "type": "string"
                 },
@@ -1553,7 +1557,9 @@
             "enum": [
               "episodic",
               "semantic",
-              "procedural"
+              "procedural",
+              "self_knowledge",
+              "developmental"
             ],
             "type": "string"
           },
@@ -2320,7 +2326,9 @@
             "enum": [
               "episodic",
               "semantic",
-              "procedural"
+              "procedural",
+              "self_knowledge",
+              "developmental"
             ],
             "type": "string"
           },
@@ -2459,7 +2467,9 @@
             "enum": [
               "episodic",
               "semantic",
-              "procedural"
+              "procedural",
+              "self_knowledge",
+              "developmental"
             ],
             "type": "string"
           },
@@ -2804,7 +2814,9 @@
                       "enum": [
                         "episodic",
                         "semantic",
-                        "procedural"
+                        "procedural",
+                        "self_knowledge",
+                        "developmental"
                       ],
                       "type": "string"
                     },
@@ -3264,7 +3276,9 @@
                 "enum": [
                   "episodic",
                   "semantic",
-                  "procedural"
+                  "procedural",
+                  "self_knowledge",
+                  "developmental"
                 ],
                 "type": "string"
               },
@@ -3454,6 +3468,12 @@
         "properties": {
           "confidence": {
             "type": "number"
+          },
+          "confidence_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "content": {
             "type": "string"
@@ -3713,7 +3733,9 @@
             "enum": [
               "episodic",
               "semantic",
-              "procedural"
+              "procedural",
+              "self_knowledge",
+              "developmental"
             ],
             "type": "string"
           },
@@ -3853,7 +3875,9 @@
             "enum": [
               "episodic",
               "semantic",
-              "procedural"
+              "procedural",
+              "self_knowledge",
+              "developmental"
             ],
             "type": "string"
           },
@@ -4081,7 +4105,9 @@
             "enum": [
               "episodic",
               "semantic",
-              "procedural"
+              "procedural",
+              "self_knowledge",
+              "developmental"
             ],
             "type": "string"
           },
@@ -4403,7 +4429,9 @@
                       "enum": [
                         "episodic",
                         "semantic",
-                        "procedural"
+                        "procedural",
+                        "self_knowledge",
+                        "developmental"
                       ],
                       "type": "string"
                     },
@@ -6599,6 +6627,15 @@
         "summary": "Delete memory"
       },
       "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_history",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -6625,7 +6662,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Get memory"
+        "summary": "Get memory; include_history=true also returns a superseded version"
       },
       "put": {
         "requestBody": {
@@ -6669,6 +6706,15 @@
     },
     "/v1/memories/{id}/graph": {
       "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_history",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -6695,7 +6741,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Read permitted memory graph"
+        "summary": "Read permitted memory graph; include_history=true adds superseded versions and supersedes edges"
       }
     },
     "/v1/memories/browse": {
@@ -6732,6 +6778,19 @@
               "enum": [
                 "private",
                 "shared"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "type",
+            "schema": {
+              "enum": [
+                "episodic",
+                "semantic",
+                "procedural",
+                "self_knowledge",
+                "developmental"
               ]
             }
           },
@@ -6797,7 +6856,9 @@
                     "enum": [
                       "episodic",
                       "semantic",
-                      "procedural"
+                      "procedural",
+                      "self_knowledge",
+                      "developmental"
                     ]
                   },
                   "workspace_id": {

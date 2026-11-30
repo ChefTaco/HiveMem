@@ -80,6 +80,12 @@ Active memories live in Qdrant collections named by scope and type:
 - `shared_episodic`, `shared_semantic`, `shared_procedural`
 - `<agent>_private_episodic`, `<agent>_private_semantic`, `<agent>_private_procedural`
 
+`self_knowledge` and `developmental` memories have no collections of their own: they are stored
+in the episodic collection of their scope, with their type in the point payload
+(`collectionMemoryType` in `collection-names.ts`). The automatic reasoning paths in `store.ts`
+(consolidation, dream, representation, session summaries) and the conflict scan skip them
+(`reflectiveMemoryTypes` in `validation.ts`).
+
 `<agent>` is the agent ID itself. Qdrant refuses some characters in a collection name
 (`" * / : < > ? \ |` and control characters), and a collection snapshot fails for very long
 names, so an agent ID that contains one of them, or is longer than 178 bytes, is stored under

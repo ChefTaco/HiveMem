@@ -3,6 +3,7 @@ import { durableJson, removeDurableFile } from "./durable-file.js";
 import { createHash } from "node:crypto";
 import { readJsonBounded } from "@hivemagnus/hive-common/fetch";
 import { agentIdFromCollectionName as agentIdFromCollection, isMemoryCollectionName as isMemoryCollection, memoryCollectionName as memoryCollection } from "./collection-names.js";
+import { memoryTypes } from "./validation.js";
 import type {
   AgentInfo,
   ConclusionRecord,
@@ -234,7 +235,7 @@ function normalizeMemoryRecord(collection: string, pointId: unknown, payload: Js
   return {
     id: typeof payload.id === "string" && payload.id ? payload.id : collection + ":" + String(pointId || stablePointId(collection, payload.content)),
     content: payload.content,
-    type: payload.type === "semantic" || payload.type === "procedural" || payload.type === "episodic" ? payload.type : memoryTypeFromCollection(collection),
+    type: typeof payload.type === "string" && (memoryTypes as readonly string[]).includes(payload.type) ? payload.type as MemoryRecord["type"] : memoryTypeFromCollection(collection),
     scope: payload.scope === "shared" || payload.scope === "private" ? payload.scope : memoryScopeFromCollection(collection),
     agent_id: typeof payload.agent_id === "string" && payload.agent_id ? payload.agent_id : agentIdFromCollection(collection),
     source: payload.source === "conversation" || payload.source === "research" || payload.source === "observation" || payload.source === "consolidation" || payload.source === "user_feedback" || payload.source === "skill" || payload.source === "system" ? payload.source : "observation",

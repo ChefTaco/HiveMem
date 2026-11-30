@@ -15,6 +15,19 @@ import type { MemoryRecord } from "./types.js";
  */
 
 type MemoryType = MemoryRecord["type"];
+/** The three memory types that have collections of their own. */
+type CollectionMemoryType = "episodic" | "semantic" | "procedural";
+
+/**
+ * The collection type a memory is stored under. `self_knowledge` and `developmental` memories
+ * share the episodic collections; their type is carried in the point payload. This keeps the
+ * collection set (and so backups, containment checks, agent rename and the snapshot name-length
+ * limit) unchanged, and a server older than 1.13.0 reads them as episodic records rather than as
+ * semantic facts.
+ */
+export function collectionMemoryType(type: MemoryType): CollectionMemoryType {
+  return type === "semantic" || type === "procedural" ? type : "episodic";
+}
 
 export const sharedMemoryCollections = ["shared_episodic", "shared_semantic", "shared_procedural"] as const;
 
@@ -58,7 +71,7 @@ export function privateCollectionOwner(agentId: string): string {
 }
 
 export function privateCollectionName(agentId: string, type: MemoryType): string {
-  return privateCollectionOwner(agentId) + "_private_" + type;
+  return privateCollectionOwner(agentId) + "_private_" + collectionMemoryType(type);
 }
 
 export function privateCollectionNames(agentId: string): string[] {
@@ -67,7 +80,7 @@ export function privateCollectionNames(agentId: string): string[] {
 }
 
 export function memoryCollectionName(memory: Pick<MemoryRecord, "scope" | "type" | "agent_id">): string {
-  return memory.scope === "shared" ? "shared_" + memory.type : privateCollectionName(memory.agent_id, memory.type);
+  return memory.scope === "shared" ? "shared_" + collectionMemoryType(memory.type) : privateCollectionName(memory.agent_id, memory.type);
 }
 
 export function isMemoryCollectionName(collection: string): boolean {
