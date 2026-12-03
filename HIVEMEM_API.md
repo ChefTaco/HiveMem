@@ -67,6 +67,11 @@ Returns the current bearer-token principal:
 { "agent_id": "agent-alpha", "role": "agent", "jti": "uuid", "scopes": ["memories:read", "workspace:default"], "token_type": "access" }
 ```
 
+The answer also carries `credential_operator`, the caller's operator string for
+`POST /v1/actor-credentials/{operationId}`: the issuer of its credential (`native` when the
+token names none), a colon and its ID, for example `native:agent-alpha`. Credential operations
+are recorded under it, and an administrator's `assign` names it.
+
 ### Dashboard Login
 
 `POST /dashboard/login` validates an agent or admin JWT sent as `{"token": "..."}` and stores it in the `HttpOnly; Secure; SameSite=Strict` cookie used by the `/dashboard/api/*` compatibility routes. There is no dashboard page behind it.
@@ -941,7 +946,7 @@ Each record follows HiveAuditRecord v1 (`HiveAuditRecord` in `docs/openapi.json`
   `actor_credential.*`, else an agent actor.
 - `details` is a flat list of scalars from an allowlist (`native_kind`, `workspace_id`, `method`,
   `path`, `status`, `request_id`, `resolved`, `resolution`, `archived`, `operation_id`,
-  `token_generation`, `expires_at`, `previous_credential_valid_until`, `principal`), redacted with
+  `token_generation`, `expires_at`, `previous_credential_valid_until`, `operator`, `principal`), redacted with
   the hive-common log redaction and at most 4 KB. Memory content, request bodies, tokens and
   receipts are never included.
 
@@ -954,7 +959,7 @@ Actions:
 | `conflict.resolve` | `conflict.resolve` |
 | `retention` | `lifecycle.retention_archive` |
 | `auth.renew` | `auth.renew` |
-| `actor-credential.enroll`/`rotate`/`renew`/`disable` | `actor_credential.enroll`/`rotate`/`renew`/`disable` |
+| `actor-credential.enroll`/`rotate`/`renew`/`disable`/`assign` | `actor_credential.enroll`/`rotate`/`renew`/`disable`/`assign` |
 
 `GET /v1/admin/audit` is unchanged.
 
@@ -1319,6 +1324,25 @@ GET /v1/agents/{agent_id}
 
 Returns one agent record with its memory counts, with the same fields and the same rule for
 non-administrators as `GET /v1/agents`.
+
+An administrator also gets `credential_operators`, the operators of record for the agent's
+credential: who enrolled, rotated, renewed or disabled it through
+`POST /v1/actor-credentials/{operationId}`, and who an administrator assigned. The list is
+empty for an agent that was never managed through that route. `GET /v1/agents` carries the
+same field for an administrator.
+
+```json
+{
+  "agent_id": "example-agent",
+  "credential_operators": [
+    { "operator": "https://identity.example.com:example-fleet", "operations": ["assign", "renew"], "assigned_workspace_ids": ["default"], "last_recorded_at": "2026-12-03T12:00:00.000Z" },
+    { "operator": "native:example-admin", "operations": ["enroll"], "assigned_workspace_ids": [], "last_recorded_at": "2026-11-20T09:30:00.000Z" }
+  ]
+}
+```
+
+`operator` is the exact string the `assign` action takes; see
+[docs/CONSOLE_API.md](docs/CONSOLE_API.md#handing-an-agents-renewal-to-another-operator).
 
 ### Agent Knowledge Profile
 

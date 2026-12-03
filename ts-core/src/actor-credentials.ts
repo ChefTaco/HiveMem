@@ -22,6 +22,33 @@ export const actorCredentialSchema = z.object({
   grace_seconds: z.number().int().min(0).max(MAX_RENEWAL_GRACE_SECONDS).optional(),
 }).strict().refine(value => value.grace_seconds === undefined || value.action === 'renew', { message: 'grace_seconds belongs to renew', path: ['grace_seconds'] });
 export type ActorCredentialRequest = z.infer<typeof actorCredentialSchema>;
+
+/**
+ * An operator of record as the server writes it: the issuer of the operator's credential (or
+ * `native` when it carries none), a colon, and the operator's local ID. It is matched exactly
+ * and never parsed, because issuers and linked local IDs may contain colons themselves.
+ */
+export const actorCredentialOperatorSchema = z.string().min(3).max(256)
+  .regex(/^[!-~]+$/, 'An operator is printable ASCII without spaces')
+  .refine(value => { const at = value.indexOf(':'); return at > 0 && value.lastIndexOf(':') < value.length - 1; }, 'An operator is written <issuer>:<local id>');
+
+/**
+ * `assign`: an administrator names an operator of record for an existing agent, so that this
+ * operator may later run credential operations for it (in particular `renew`). It issues no
+ * credential and changes no permission, scope or deadline, so it carries none of those fields.
+ */
+export const actorCredentialAssignSchema = z.object({
+  action: z.literal('assign'),
+  agent_id: z.string().min(2).max(32).regex(/^[a-z0-9_-]+$/),
+  /** The exact operator string, as `GET /v1/agents/{agent_id}` lists it for an administrator. */
+  operator: actorCredentialOperatorSchema,
+  /** The workspace the operator may renew the agent in. */
+  workspace_id: z.string().min(1).max(100).regex(/^[a-z0-9_-]+$/),
+}).strict();
+export type ActorCredentialAssignRequest = z.infer<typeof actorCredentialAssignSchema>;
+
+/** The operator string of a caller: what `assign` names and what credential operations record. */
+export const actorCredentialOperator = (issuer: unknown, localId: string): string => String(issuer ?? 'native') + ':' + localId;
 export const actorCredentialDigest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 export function actorReceiptCipher(secret: string) {

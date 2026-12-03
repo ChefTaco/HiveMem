@@ -166,6 +166,26 @@ describe("agent rename (snapshot)", () => {
     assert.throws(() => planAgentRename(store.snapshot(), OLD, "shared"), /reserved/);
     assert.throws(() => planAgentRename(store.snapshot(), "", NEW), /--from must be an agent ID/);
   });
+
+  it("moves an assigned operator of record with the renamed operator", () => {
+    const store = new InMemoryHiveMemStore();
+    const root = admin("fixture-admin"), secret = "b".repeat(64);
+    const policy = { action: "enroll", agent_id: "fixture-agent", display_name: "Fixture Agent", scopes: ["memories:read"], workspace_id: "default", expires_at: new Date(Date.now() + 3600_000).toISOString() };
+    store.actorCredentials(root, "a".repeat(64), policy, secret);
+    store.actorCredentials(root, "b".repeat(64), { action: "assign", agent_id: "fixture-agent", operator: "native:" + OLD, workspace_id: "default" }, secret);
+    const snapshot = structuredClone(store.snapshot());
+    assert.equal(planAgentRename(snapshot, OLD, NEW).source.operations, 1);
+    const { snapshot: renamed } = applyAgentRename(snapshot, OLD, NEW, NOW);
+    const assignment = (renamed.operations ?? []).find((operation) => operation.kind === "actor-credential" && operation.action === "assign");
+    assert.equal(assignment?.operator, "native:" + NEW);
+    assert.equal(assignment?.owner, "native:fixture-admin", "the administrator who assigned is unchanged");
+    assert.equal(planAgentRename(renamed, OLD, NEW).source.operations, 0);
+    // The renamed operator renews the agent it was assigned; the old ID no longer does.
+    const restored = new InMemoryHiveMemStore({ snapshot: renamed });
+    const operator = (agentId: string): AuthPrincipal => ({ agentId, scopes: ["admin:agents", "memories:read"], rawClaims: { sub: agentId, role: "agent" } });
+    assert.throws(() => restored.actorCredentials(operator(OLD), "c".repeat(64), { ...policy, action: "renew" }, secret), /default workspace requires the admin role/);
+    assert.equal(typeof restored.actorCredentials(operator(NEW), "c".repeat(64), { ...policy, action: "renew" }, secret).token, "string");
+  });
 });
 
 describe("rename-agent command line", () => {

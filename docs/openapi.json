@@ -1,6 +1,73 @@
 {
   "components": {
     "schemas": {
+      "ActorCredentialAssignRequest": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "assign",
+            "type": "string"
+          },
+          "agent_id": {
+            "maxLength": 32,
+            "minLength": 2,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          },
+          "operator": {
+            "maxLength": 256,
+            "minLength": 3,
+            "pattern": "^[!-~]+$",
+            "type": "string"
+          },
+          "workspace_id": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[a-z0-9_-]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "agent_id",
+          "operator",
+          "workspace_id"
+        ],
+        "type": "object"
+      },
+      "ActorCredentialAssignResult": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "operator": {
+            "maxLength": 256,
+            "minLength": 3,
+            "pattern": "^[!-~]+$",
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "agent_id",
+          "operation_id",
+          "operator",
+          "workspace_id"
+        ],
+        "type": "object"
+      },
       "ActorCredentialRequest": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
@@ -923,6 +990,49 @@
           },
           "created_at": {
             "type": "string"
+          },
+          "credential_operators": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "assigned_workspace_ids": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "last_recorded_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "operations": {
+                  "items": {
+                    "enum": [
+                      "enroll",
+                      "rotate",
+                      "renew",
+                      "disable",
+                      "assign"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "operator": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "operator",
+                "operations",
+                "assigned_workspace_ids",
+                "last_recorded_at"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           },
           "description": {
             "type": [
@@ -6021,7 +6131,14 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ActorCredentialRequest"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ActorCredentialRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ActorCredentialAssignRequest"
+                  }
+                ]
               }
             }
           },
@@ -6032,11 +6149,18 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ActorCredentialResult"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ActorCredentialResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ActorCredentialAssignResult"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Success"
+            "description": "Success: the credential operation, or the assignment for action assign"
           },
           "401": {
             "description": "Authentication required"
@@ -6056,7 +6180,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Durable agent credential operation (enroll, rotate, renew, disable); explicit admin:agents, workspace authorization and scope subset required; enroll refuses an ID already in use as an identity (a linked account or service, the caller, a workspace owner); rotate, renew and disable reach only agents the operator already ran a credential operation for (its enrollment or an earlier rotation or renewal), never the provisioned administrator, and workspace membership alone gives no authority; renew sets a new deadline for an active workspace member without widening its scopes and keeps the previous credential for a bounded grace period; encrypted receipt replay expires after fifteen minutes"
+        "summary": "Durable agent credential operation (enroll, rotate, renew, disable); explicit admin:agents, workspace authorization and scope subset required; enroll refuses an ID already in use as an identity (a linked account or service, the caller, a workspace owner); rotate, renew and disable reach only agents the operator already ran a credential operation for (its enrollment or an earlier rotation or renewal), never the provisioned administrator, and workspace membership alone gives no authority; renew sets a new deadline for an active workspace member without widening its scopes and keeps the previous credential for a bounded grace period; encrypted receipt replay expires after fifteen minutes; assign (administrators only) names an operator of record for an existing, active agent that has a credential issued through this route, so that this operator may renew it in the named workspace (in the default workspace without a record: renewal only), issues no credential, changes no permission, scope or deadline, and replays its result for as long as the record exists"
       }
     },
     "/v1/actor-credentials/{operationId}/receipt": {
@@ -6117,6 +6241,47 @@
         },
         "summary": "Register agent"
       }
+    },
+    "/v1/agents/{agentId}": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryAgent"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Permission or workspace membership required"
+          },
+          "409": {
+            "description": "Archived workspace IDs are reserved"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Get one agent, with the same fields as the list; an administrator gets credential_operators there and here, the operators of record for the agent's credential as assign takes them"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "agentId",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/audit/export": {
       "get": {

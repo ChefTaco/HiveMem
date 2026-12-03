@@ -1,6 +1,6 @@
 import { semanticConfig, SemanticIndex } from "./semantic-index.js";
 import { MULTIMODAL_REFERENCE_METADATA_MAX_BYTES, principalQuotasFromEnv, QuotaExceededError, type PrincipalQuotas } from './quotas.js';
-import { actorCredentialDigest, actorCredentialSchema, actorReceiptCipher, DEFAULT_RENEWAL_GRACE_SECONDS } from './actor-credentials.js';
+import { actorCredentialAssignSchema, actorCredentialDigest, actorCredentialOperator, actorCredentialSchema, actorReceiptCipher, DEFAULT_RENEWAL_GRACE_SECONDS } from './actor-credentials.js';
 import { signToken } from './auth.js';
 import { allowedPrivateWebhookHost, deliverWebhook, WebhookDeliveryError, type WebhookRequest } from "./webhook-transport.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -23,6 +23,7 @@ import {
   type ReasonedConclusion,
 } from "./reasoning.js";
 import type {
+  AgentCredentialOperator,
   AgentInfo,
   AgentProfile,
   AgentProfileBundle,
@@ -358,6 +359,15 @@ function operationActor(principal: AuthPrincipal): JsonObject {
 
 function isAdmin(principal: AuthPrincipal): boolean {
   return principal.rawClaims.role === "admin" || principal.scopes.includes("admin:all");
+}
+
+/**
+ * The operator a stored credential operation counts for: the operator an assignment names, or
+ * the caller that ran any other action. (The administrator who assigned is not that operator.)
+ */
+function credentialRecordOperator(operation: JsonObject): string | undefined {
+  const operator = operation.action === 'assign' ? operation.operator : operation.owner;
+  return typeof operator === 'string' ? operator : undefined;
 }
 
 function assertQueueAdmin(principal: AuthPrincipal): void {
@@ -2014,6 +2024,8 @@ export class InMemoryHiveMemStore {
       role: typeof principal.rawClaims.role === "string" ? principal.rawClaims.role : "agent",
       scopes: [...principal.scopes],
       claims: principal.rawClaims,
+      // What credential operations record for this caller, and what an assignment names.
+      credential_operator: actorCredentialOperator(principal.rawClaims.iss, principal.agentId),
     };
   }
 
@@ -2387,7 +2399,7 @@ export class InMemoryHiveMemStore {
     if (!isAdmin(principal)) throw new ForbiddenError("Admin role is required");
     const offset = Math.max(0, Number(params.get("offset")) || 0);
     const limit = clampLimit(Number(params.get("limit")) || 50, 50, 200);
-    const auditKinds = new Set(["api.mutation", "conflict.resolve", "retention", "tombstone", "actor-credential.enroll", "actor-credential.rotate", "actor-credential.renew", "actor-credential.disable"]);
+    const auditKinds = new Set(["api.mutation", "conflict.resolve", "retention", "tombstone", "actor-credential.enroll", "actor-credential.rotate", "actor-credential.renew", "actor-credential.disable", "actor-credential.assign"]);
     const events = [...this.operations.values()]
       .filter((entry) => auditKinds.has(String(entry.kind)))
       .filter((entry) => !Array.isArray(principal.rawClaims.workspace_ids) || (typeof entry.workspace_id === "string" && principal.rawClaims.workspace_ids.includes(entry.workspace_id)))
@@ -3059,7 +3071,7 @@ export class InMemoryHiveMemStore {
   }
 
   capabilities(): Record<string, string> {
-    return { storage: this.persistence?.kind ?? "volatile", retrieval: semanticConfig() ? "lexical-and-configured-semantic" : "deterministic-lexical", embedding: "hivemem-token-hash-v1", queue: this.workerManaged ? (this.workerEnabled ? "managed" : "disabled") : "manual", webhooks: "https", lifecycle: "retention-and-archive", backup: "operator-script", restore: "operator-script", critic: "unavailable", multimodal: "references-only", credential_expiry: "absolute-deadline", actor_credentials: "idempotent-receipt-v1", actor_credential_renewal: "renew-grace-v1", operation_matrix: "/v1/capabilities/operations" };
+    return { storage: this.persistence?.kind ?? "volatile", retrieval: semanticConfig() ? "lexical-and-configured-semantic" : "deterministic-lexical", embedding: "hivemem-token-hash-v1", queue: this.workerManaged ? (this.workerEnabled ? "managed" : "disabled") : "manual", webhooks: "https", lifecycle: "retention-and-archive", backup: "operator-script", restore: "operator-script", critic: "unavailable", multimodal: "references-only", credential_expiry: "absolute-deadline", actor_credentials: "idempotent-receipt-v1", actor_credential_renewal: "renew-grace-v1", actor_credential_assignment: "assign-v1", operation_matrix: "/v1/capabilities/operations" };
   }
 
   tokenInventory(principal: AuthPrincipal): never {
@@ -3157,10 +3169,13 @@ export class InMemoryHiveMemStore {
   actorCredentials(principal: AuthPrincipal, operationId: string, body: unknown, secret: string): JsonObject {
     if (!isAdmin(principal) && !principal.scopes.includes('admin:agents')) throw new ForbiddenError('admin:agents is required');
     if (!/^[a-f0-9]{64}$/.test(operationId)) throw new ValidationError('operation ID must be a SHA-256 identifier');
+    // `assign` issues nothing and has its own fields; the four issuing actions keep their schema
+    // (and so their request digests) exactly as they were.
+    if (typeof body === 'object' && body !== null && !Array.isArray(body) && (body as JsonObject).action === 'assign') return this.assignCredentialOperator(principal, operationId, body);
     const parsed = actorCredentialSchema.safeParse(body);
     if (!parsed.success) throw new ValidationError('Invalid explicit actor credential policy');
     const policy = parsed.data, digest = actorCredentialDigest(policy), id = 'actor-credential:' + operationId;
-    const owner = String(principal.rawClaims.iss ?? 'native') + ':' + principal.agentId;
+    const owner = actorCredentialOperator(principal.rawClaims.iss, principal.agentId);
     const receipt = this.operations.get(id), cipher = actorReceiptCipher(secret);
     if (receipt) {
       if (receipt.owner !== owner || receipt.request_digest !== digest) throw new ConflictError('Operation belongs to another operator or policy');
@@ -3173,7 +3188,10 @@ export class InMemoryHiveMemStore {
     const renew = policy.action === 'renew', now = Date.now();
     const deadline = renew ? Date.parse(policy.expires_at) : Math.min(Date.parse(policy.expires_at), typeof previousDeadline === 'number' ? previousDeadline : Infinity);
     if (policy.action !== 'disable' && (deadline <= now + 1000 || deadline > now + 720 * 3600_000)) throw new ValidationError('Credential deadline must be within the next 720 hours');
-    this.assertWorkspacePermission(principal, policy.workspace_id, 'admin');
+    // Administering a workspace is needed for every action, with one exception: the renewal of an
+    // agent in the record-less default workspace by the operator an administrator assigned there.
+    if (this.assignedRenewalInDefault(principal, owner, policy)) this.assertWorkspacePermission(principal, policy.workspace_id, 'write');
+    else this.assertWorkspacePermission(principal, policy.workspace_id, 'admin');
     if (policy.action !== 'disable' && !isAdmin(principal) && !principal.scopes.includes('admin:all') && policy.scopes.some(scope => !principal.scopes.includes(scope))) throw new ForbiddenError('Cannot grant Memory permissions the operator does not hold');
     const existing = this.agents.get(policy.agent_id);
     if (policy.action === 'enroll' && existing) throw new ConflictError('Agent already exists; preserve its identity and use reviewed rotation');
@@ -3261,8 +3279,84 @@ export class InMemoryHiveMemStore {
    */
   private operatorHasCredentialRecord(owner: string, agentId: string): boolean {
     for (const operation of this.operations.values())
-      if (operation.kind === 'actor-credential' && operation.agent_id === agentId && operation.owner === owner) return true;
+      if (operation.kind === 'actor-credential' && operation.agent_id === agentId && credentialRecordOperator(operation) === owner) return true;
     return false;
+  }
+
+  /**
+   * Whether this is the one credential operation a non-administrator may run in the default
+   * workspace while it has no record: the renewal of an agent by the operator an administrator
+   * assigned for that agent with `workspace_id: "default"`. Everything else there (enroll,
+   * rotate, disable) stays with HiveMem administrators, and a default workspace that has a
+   * record follows its record like any other workspace.
+   */
+  private assignedRenewalInDefault(principal: AuthPrincipal, owner: string, policy: { action: string; agent_id: string; workspace_id: string }): boolean {
+    if (policy.action !== 'renew' || policy.workspace_id !== 'default' || isAdmin(principal)) return false;
+    const workspace = this.workspaces.get('default');
+    if (workspace && !workspace.deleted_at) return false;
+    for (const operation of this.operations.values())
+      if (operation.kind === 'actor-credential' && operation.action === 'assign' && operation.agent_id === policy.agent_id && operation.operator === owner && operation.workspace_id === 'default') return true;
+    return false;
+  }
+
+  /**
+   * `assign`: a HiveMem administrator names an operator of record for an existing agent. From
+   * then on that operator counts as having a credential operation on record for the agent, as
+   * if it had enrolled it, and may renew it in the named workspace. Nothing about the agent
+   * changes: no credential is issued, no generation, scope or deadline moves, and earlier
+   * receipts stay valid. The operation is recorded and replays like the others.
+   */
+  private assignCredentialOperator(principal: AuthPrincipal, operationId: string, body: unknown): JsonObject {
+    if (!isAdmin(principal)) throw new ForbiddenError('Only a HiveMem administrator can assign an operator of record');
+    const parsed = actorCredentialAssignSchema.safeParse(body);
+    if (!parsed.success) throw new ValidationError('Invalid actor credential assignment: send action, agent_id, operator (<issuer>:<local id>) and workspace_id only');
+    const policy = parsed.data, digest = actorCredentialDigest(policy), id = 'actor-credential:' + operationId;
+    const owner = actorCredentialOperator(principal.rawClaims.iss, principal.agentId);
+    const result: JsonObject = { ok: true, agent_id: policy.agent_id, operation_id: operationId, operator: policy.operator, workspace_id: policy.workspace_id };
+    const receipt = this.operations.get(id);
+    if (receipt) {
+      if (receipt.owner !== owner || receipt.request_digest !== digest) throw new ConflictError('Operation belongs to another operator or policy');
+      return result;
+    }
+    // The workspace must be one this administrator may administer: the default workspace or a
+    // workspace with a record (a token restricted to other workspaces is refused here too).
+    this.assertWorkspacePermission(principal, policy.workspace_id, 'admin');
+    const agent = this.agents.get(policy.agent_id);
+    if (!agent) throw new NotFoundError('Agent does not exist');
+    if (agent.metadata.hive_admin_account !== undefined) throw new ForbiddenError('The administrator identity is not managed through agent credential operations');
+    if ((agent as AgentInfo & { active?: boolean }).active === false) throw new ConflictError('Disabled agents cannot be assigned an operator');
+    // A renewal is bounded by the last issued credential. Without one on record the assigned
+    // operator would have nothing to renew within, so there is nothing to hand over yet.
+    const issued = agent.metadata.actor_credential_scopes;
+    if (!Array.isArray(issued) || !issued.length) throw new ForbiddenError('The agent has no recorded Memory permissions to renew; enroll or rotate it through this API first');
+    this.operations.set(id, { id, kind: 'actor-credential', owner, request_digest: digest, action: 'assign', agent_id: policy.agent_id, operator: policy.operator, workspace_id: policy.workspace_id, encrypted_receipt: null, receipt_expires_at: null, created_at: nowIso() });
+    this.recordOperation('actor-credential.assign', principal, { agent_id: policy.agent_id, workspace_id: policy.workspace_id, operation_id: operationId, operator: policy.operator });
+    return result;
+  }
+
+  /**
+   * The operators of record of an agent, for an administrator: every operator string that a
+   * credential operation or an assignment recorded for it, with what it did. These are the
+   * exact strings `assign` takes.
+   */
+  private credentialOperators(): (agentId: string) => AgentCredentialOperator[] {
+    // One pass over the stored operations serves every agent of a listing.
+    const byAgent = new Map<string, Map<string, { operations: Set<string>; workspaces: Set<string>; last: string }>>();
+    for (const operation of this.operations.values()) {
+      if (operation.kind !== 'actor-credential' || typeof operation.agent_id !== 'string') continue;
+      const operator = credentialRecordOperator(operation);
+      if (operator === undefined) continue;
+      const operators = byAgent.get(operation.agent_id) ?? new Map<string, { operations: Set<string>; workspaces: Set<string>; last: string }>();
+      const entry = operators.get(operator) ?? { operations: new Set<string>(), workspaces: new Set<string>(), last: '' };
+      if (typeof operation.action === 'string') entry.operations.add(operation.action);
+      if (operation.action === 'assign' && typeof operation.workspace_id === 'string') entry.workspaces.add(operation.workspace_id);
+      if (typeof operation.created_at === 'string' && operation.created_at > entry.last) entry.last = operation.created_at;
+      operators.set(operator, entry);
+      byAgent.set(operation.agent_id, operators);
+    }
+    return agentId => [...(byAgent.get(agentId) ?? [])].sort(([left], [right]) => left.localeCompare(right)).map(([operator, entry]) => ({
+      operator, operations: [...entry.operations].sort(), assigned_workspace_ids: [...entry.workspaces].sort(), last_recorded_at: entry.last || null,
+    }));
   }
 
   acknowledgeActorCredentials(principal: AuthPrincipal, operationId: string): void {
@@ -3389,25 +3483,27 @@ export class InMemoryHiveMemStore {
 
   listAgents(principal: AuthPrincipal): AgentInfo[] {
     this.ensureAgent(principal.agentId);
+    const operators = isAdmin(principal) ? this.credentialOperators() : undefined;
     return [...this.agents.values()]
-      .map((agent) => this.agentView(principal, agent))
+      .map((agent) => this.agentView(principal, agent, operators))
       .sort((left, right) => left.agent_id.localeCompare(right.agent_id));
   }
 
   getAgent(principal: AuthPrincipal, agentId: string): AgentInfo {
     const agent = this.agents.get(agentId);
     if (!agent) throw new NotFoundError("Agent '" + agentId + "' not found");
-    return this.agentView(principal, agent);
+    return this.agentView(principal, agent, isAdmin(principal) ? this.credentialOperators() : undefined);
   }
 
   /**
    * What a caller sees of an agent record. Administrators get the stored record with every
-   * count. Anyone else gets the public fields only (never the stored metadata), and counts of
-   * the memories they can read: all of their own, and for another agent its shared memories
-   * in workspaces the caller can read.
+   * count, and who is on record for the agent's credential, so that the operator string of an
+   * assignment never has to be guessed. Anyone else gets the public fields only (never the
+   * stored metadata), and counts of the memories they can read: all of their own, and for
+   * another agent its shared memories in workspaces the caller can read.
    */
-  private agentView(principal: AuthPrincipal, agent: AgentInfo & { metadata: JsonObject }): AgentInfo {
-    if (isAdmin(principal)) return { ...agent, memory_counts: this.memoryCountsForAgent(agent.agent_id) };
+  private agentView(principal: AuthPrincipal, agent: AgentInfo & { metadata: JsonObject }, operators?: (agentId: string) => AgentCredentialOperator[]): AgentInfo {
+    if (isAdmin(principal)) return { ...agent, memory_counts: this.memoryCountsForAgent(agent.agent_id), credential_operators: (operators ?? this.credentialOperators())(agent.agent_id) };
     const own = principal.agentId === agent.agent_id;
     const readable = new Map<string, boolean>();
     const visible = (memory: MemoryRecord): boolean => {
