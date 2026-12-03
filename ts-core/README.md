@@ -181,6 +181,8 @@ also reads these:
 | `HIVEMEM_METRICS_ALLOW_LOOPBACK` | `false` | `true` serves `/metrics` to loopback clients without credentials. |
 | `HIVEMEM_MAX_BODY_BYTES` | `1048576` | Request body limit (at least 1024). |
 | `HIVEMEM_SEARCH_RATE_LIMIT_PER_MINUTE` | `600` | Search, context, chat and conflict-scan requests each principal may make per minute (a token bucket, so up to that many in a burst). `0` turns the limit off. |
+| `HIVEMEM_MULTIMODAL_REFERENCES_PER_PRINCIPAL` | `1000` | Multimodal references one account may have stored. `POST /v1/memories/multimodal` answers `429` beyond it. `0` turns the limit off. |
+| `HIVEMEM_OPEN_NEGOTIATIONS_PER_PRINCIPAL` | `20` | Negotiation jobs one account may have pending or running. `POST /v1/memories/negotiations` answers `429` beyond it. `0` turns the limit off. |
 | `HIVEMEM_WORKER_ENABLED` | `true` | `false` stops the background queue worker. `HIVE_REHEARSAL=true` stops it too. |
 | `HIVEMEM_CONSOLIDATION_INTERVAL_SECONDS` | `300` | How often the worker schedules consolidation; `0` turns scheduling off. |
 | `HIVEMEM_WEBHOOK_ALLOWED_PRIVATE_HOSTS` | empty | Comma-separated host names webhooks may reach on a private network. |

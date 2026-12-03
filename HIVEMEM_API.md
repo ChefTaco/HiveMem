@@ -71,6 +71,13 @@ Returns the current bearer-token principal:
 
 `POST /dashboard/login` validates an agent or admin JWT sent as `{"token": "..."}` and stores it in the `HttpOnly; Secure; SameSite=Strict` cookie used by the `/dashboard/api/*` compatibility routes. There is no dashboard page behind it.
 
+Each compatibility route needs the scope of the `/v1` route it stands for.
+`/dashboard/api/memory-options`, `/dashboard/api/command-palette` and
+`/dashboard/api/search/explain`, which have no `/v1` route of the same path, need
+`memories:read`. A successful change made through a compatibility route is recorded in the
+audit trail (`/v1/admin/audit`, `/v1/audit/export`) under the same action as the `/v1` route,
+with the path that was called.
+
 ### Token Lifecycle
 
 Agent registration and token issuance also accept optional `expires_at` (a future timestamp) as an absolute upper bound. It can shorten `expires_hours`, including below one hour, and never extends it. Expired/invalid deadlines and workspace claims return 422 before credential rotation mutates token generations.
@@ -289,7 +296,7 @@ Store a new memory. The server embeds the text automatically — no local embedd
 | `confidence` | float | no | `0.8` | Confidence score 0.0–1.0 |
 | `importance` | float | no | auto-computed | Importance score 0.0–1.0 |
 | `tags` | string[] | no | `[]` | Categorization tags (max 20, each max 64 chars) |
-| `metadata` | object | no | `{}` | Caller-defined metadata retained as evidence; only documented exact search filters are queryable |
+| `metadata` | object | no | `{}` | Caller-defined metadata retained as evidence; only documented exact search filters are queryable. The keys `content_kind`, `instruction_authority` and `publication_origin` are written by the server only (knowledge source sync sets them); a create or batch create that supplies one returns `422` |
 | `sensitivity` | string | no | `internal` | `public`, `internal`, `sensitive`, or `restricted` |
 | `retention_class` | string | no | `standard` | Operator-defined retention label for policy/prune workflows |
 | `redaction_policy` | string | no | `none` | `none`, `redact`, or `exclude`; search/context exclude `exclude` unless sensitive access is requested and authorized |
@@ -563,7 +570,7 @@ Only the memory owner can update, and only with workspace write access where the
 | `confidence` | float | New confidence 0.0–1.0 |
 | `importance` | float | New importance 0.0–1.0 |
 | `tags` | string[] | New tags |
-| `metadata` | object | Replace metadata |
+| `metadata` | object | Replace metadata. A server-owned key (`content_kind`, `instruction_authority`, `publication_origin`) may be repeated with its stored value or left out; setting or changing one returns `422` |
 | `workspace_id` | string | Move the memory to a workspace (requires write access there too) |
 | `session_id` | string | Move or attach the memory to a session |
 | `expires_at` | datetime | New expiration |
@@ -1016,6 +1023,8 @@ POST /v1/memories/critic/review
 
 `/v1/lifecycle/retention/apply` evaluates or applies rules by workspace, tag, sensitivity, retention class, age, and action (`expire`, `archive`, `anonymize`, `summarize`, or `preserve`). `dry_run=true` returns affected records without mutating data. `/v1/lifecycle/forget-me` reports and optionally anonymizes or soft-deletes all manageable memories matching a subject. `/v1/archive/search` explicitly searches cold archived memories without changing normal live-memory search behavior.
 
+Each account may have at most `HIVEMEM_OPEN_NEGOTIATIONS_PER_PRINCIPAL` (default 20) negotiation jobs pending or running and at most `HIVEMEM_MULTIMODAL_REFERENCES_PER_PRINCIPAL` (default 1000) multimodal references stored; a request beyond either answers `429`. A multimodal reference's `metadata` may serialize to at most 16384 bytes (`422` beyond).
+
 Compaction records and memory-negotiation proposals are review artifacts stored as derived operator records. `POST /v1/memories/critic/review` is unavailable (501). Multimodal references are attached to memory metadata with URI, thumbnail, extracted text, and provenance so context APIs can include safe file/image/audio references without loading binary payloads into shared memory.
 
 ---
@@ -1276,7 +1285,12 @@ Returns `{ "id": "...", "moved_to": "<agent_id>_private_episodic" }` or private 
 GET /v1/agents
 ```
 
-Returns all registered agents. Available to any authenticated agent.
+Returns all registered agents. Available to any authenticated agent with `agents:read`.
+Administrators get each stored record, including its `metadata`, and every memory count.
+Other callers get `agent_id`, `display_name`, `description`, `created_at`, `updated_at`,
+`active` and `memory_counts` only. For their own record the counts are complete; for another
+agent they count only the shared memories in workspaces the caller can read, so the
+`private_*` counts are 0.
 
 ### Register Agent (admin-only)
 
@@ -1303,7 +1317,8 @@ Requires admin JWT (`role=admin`). Creates the agent's private episodic and sema
 GET /v1/agents/{agent_id}
 ```
 
-Returns agent metadata and memory counts. Available to any authenticated agent.
+Returns one agent record with its memory counts, with the same fields and the same rule for
+non-administrators as `GET /v1/agents`.
 
 ### Agent Knowledge Profile
 
@@ -1448,7 +1463,7 @@ The maintenance answer (`503` while a managed upgrade runs) is still `{"error":"
 | `409` | `conflict` | Conflict (e.g., agent_id already registered) |
 | `413` | `too_large` | Request body over `HIVEMEM_MAX_BODY_BYTES` |
 | `422` | `invalid_request` | An `Idempotency-Key` reused for a different request |
-| `429` | `rate_limited` | Search, context or chat budget spent (`HIVEMEM_SEARCH_RATE_LIMIT_PER_MINUTE` per principal, default 600); wait for `Retry-After` seconds |
+| `429` | `rate_limited` | Search, context or chat budget spent (`HIVEMEM_SEARCH_RATE_LIMIT_PER_MINUTE` per principal, default 600); wait for `Retry-After` seconds. Also an account's quota of stored multimodal references (`HIVEMEM_MULTIMODAL_REFERENCES_PER_PRINCIPAL`, default 1000) or of open negotiation jobs (`HIVEMEM_OPEN_NEGOTIATIONS_PER_PRINCIPAL`, default 20) |
 | `501` | `not_implemented` | Operation unsupported in this runtime (see `GET /v1/capabilities/operations`) |
 | `503` | `unavailable` | Persistence unavailable (write outcome indeterminate), or a feature disabled |
 

@@ -386,3 +386,36 @@ test("a rejected memory batch stores none of its items", () => {
   assert.equal(store.browse(other, new URLSearchParams()).total, 0);
   assert.equal(store.createMemories(other, { memories: [valid, valid] }).length, 2);
 });
+
+test("the agent directory gives non-administrators public fields and counts of what they can read", () => {
+  const store = new InMemoryHiveMemStore();
+  const admin: AuthPrincipal = { agentId: "fixture-admin", scopes: ["*"], rawClaims: { role: "admin" } };
+  const writer: AuthPrincipal = { agentId: "fixture-writer", scopes: ["memories:read", "memories:write", "agents:read"], rawClaims: { role: "agent" } };
+  const reader: AuthPrincipal = { agentId: "fixture-reader", scopes: ["memories:read", "agents:read"], rawClaims: { role: "agent" } };
+  store.registerAgent(admin, { agent_id: writer.agentId, display_name: "Fixture Writer", description: "writes", operation_id: "fixture-operation" }, "");
+  store.createWorkspace(admin, { workspace_id: "closed-team", title: "Closed team" });
+  store.upsertWorkspaceMember(admin, "closed-team", writer.agentId, { role: "member" });
+  store.createMemory(writer, { content: "A private fixture note.", type: "episodic", scope: "private" });
+  store.createMemory(writer, { content: "A shared fixture note.", type: "semantic", scope: "shared" });
+  store.createMemory(writer, { content: "A shared fixture note in a closed workspace.", type: "semantic", scope: "shared", workspace_id: "closed-team" });
+
+  for (const seen of [store.getAgent(reader, writer.agentId), store.listAgents(reader).find((agent) => agent.agent_id === writer.agentId)!]) {
+    assert.deepEqual(Object.keys(seen).sort(), ["agent_id", "created_at", "description", "display_name", "memory_counts"]);
+    assert.equal("metadata" in seen, false);
+    assert.equal(seen.display_name, "Fixture Writer");
+    assert.equal(seen.memory_counts.private_episodic, 0);
+    assert.equal(seen.memory_counts.shared_semantic, 1);
+  }
+  // The agent itself sees all of its counts, still without the stored metadata.
+  const own = store.getAgent(writer, writer.agentId);
+  assert.equal("metadata" in own, false);
+  assert.equal(own.memory_counts.private_episodic, 1);
+  assert.equal(own.memory_counts.shared_semantic, 2);
+  // Administrators are unchanged.
+  const full = store.getAgent(admin, writer.agentId) as AgentInfoWithMetadata;
+  assert.equal(full.metadata.operation_id, "fixture-operation");
+  assert.equal(full.memory_counts.private_episodic, 1);
+  assert.equal(full.memory_counts.shared_semantic, 2);
+  assert.deepEqual(store.listAgents(admin).find((agent) => agent.agent_id === writer.agentId), full);
+});
+type AgentInfoWithMetadata = ReturnType<InMemoryHiveMemStore["getAgent"]> & { metadata: Record<string, unknown> };

@@ -213,14 +213,36 @@ function cookieValue(request: IncomingMessage, name: string): string | undefined
   return undefined;
 }
 
-function dashboardCookieAuth(request: IncomingMessage, secret: string, isRevoked: (jti: string) => boolean, store: InMemoryHiveMemStore): AuthPrincipal {
+/** Compatibility routes with no `/v1` twin, and the scope each needs. */
+const DASHBOARD_ONLY_SCOPES: Readonly<Record<string, string>> = {
+  "GET /dashboard/api/memory-options": "memories:read",
+  "GET /dashboard/api/command-palette": "memories:read",
+  "POST /dashboard/api/search/explain": "memories:read",
+};
+/** Compatibility POSTs that only read, beside those whose `/v1` twin is a read. */
+const DASHBOARD_READ_POSTS = new Set(["/dashboard/api/search/explain", "/dashboard/api/context/preview"]);
+
+/**
+ * The scope a `/dashboard/api/*` request needs: its `/v1` twin's, or the one listed for a route
+ * that has no twin. A route neither covers is refused rather than served unscoped.
+ */
+export function dashboardRequiredScope(method: string, pathname: string): string | null {
+  return requiredScope(method, pathname.replace(/^\/dashboard\/api/u, "/v1")) ?? DASHBOARD_ONLY_SCOPES[`${method} ${pathname}`] ?? null;
+}
+
+function dashboardCookieAuth(request: IncomingMessage, response: ServerResponse, requestId: string, secret: string, isRevoked: (jti: string) => boolean, store: InMemoryHiveMemStore): AuthPrincipal {
   const token = cookieValue(request, "hivemem_dash");
   const principal = verifyBearerToken(token ? `Bearer ${token}` : undefined, secret, { isRevoked });
   const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
   store.assertCredentialActive(principal);
-  const apiPath = url.pathname.replace(/^\/dashboard\/api/u, "/v1");
-  const neededScope = requiredScope(request.method ?? "GET", apiPath);
-  if (neededScope) requireScope(principal, neededScope);
+  const method = request.method ?? "GET";
+  const neededScope = dashboardRequiredScope(method, url.pathname);
+  if (!neededScope) throw new AuthError(403, "This compatibility route is not available");
+  requireScope(principal, neededScope);
+  // Mutations here reach the audit trail exactly as their /v1 twins do.
+  const readOnly = ["GET", "HEAD"].includes(method)
+    || (method === "POST" && (DASHBOARD_READ_POSTS.has(url.pathname) || isReadPost(url.pathname.replace(/^\/dashboard\/api/u, "/v1"))));
+  if (!readOnly) responseAudits.set(response, { principal, path: url.pathname, method, requestId });
   return principal;
 }
 
@@ -519,6 +541,8 @@ export function createHiveMemHandler(options: HiveMemServerOptions = {}): HiveMe
   const maxBodyBytes = options.maxBodyBytes ?? Number.parseInt(process.env.HIVEMEM_MAX_BODY_BYTES ?? "1048576", 10);
   if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1024) throw new Error("HIVEMEM_MAX_BODY_BYTES must be an integer of at least 1024");
   const store = options.store ?? new InMemoryHiveMemStore();
+  // Linked accounts and services act under these local IDs; none may be enrolled as an agent.
+  store.reserveIdentityIds([...accountLinks, ...serviceLinks].map((link) => link.localId));
   const idempotency = new IdempotencyCache(options.idempotency);
   const searchLimiter = new PrincipalRateLimiter(options.searchRateLimitPerMinute ?? searchRateLimitFromEnv(process.env.HIVEMEM_SEARCH_RATE_LIMIT_PER_MINUTE));
   const revocations = new TokenRevocationStore(options.revocationFilePath ?? process.env.HIVEMEM_REVOCATION_FILE);
@@ -702,7 +726,7 @@ export function createHiveMemHandler(options: HiveMemServerOptions = {}): HiveMe
       }
 
       if (url.pathname.startsWith("/dashboard/api/webhooks")) {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         if (method === "GET" && url.pathname === "/dashboard/api/webhooks") {
           await sendJson(response, 200, store.listWebhooks(principal, url.searchParams));
           return;
@@ -722,7 +746,7 @@ export function createHiveMemHandler(options: HiveMemServerOptions = {}): HiveMe
       }
 
       if (url.pathname.startsWith("/dashboard/api/queue/")) {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         if (method === "GET" && url.pathname === "/dashboard/api/queue/status") {
           await sendJson(response, 200, store.queueStatus(principal, url.searchParams));
           return;
@@ -758,7 +782,7 @@ export function createHiveMemHandler(options: HiveMemServerOptions = {}): HiveMe
       }
 
       if (url.pathname.startsWith("/dashboard/api/sessions")) {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         if (method === "GET" && url.pathname === "/dashboard/api/sessions") {
           const { offset, limit } = pagination(url.searchParams, 20, 100);
           await sendJson(response, 200, paged(store.listSessions(principal, url.searchParams), offset, limit));
@@ -772,90 +796,90 @@ export function createHiveMemHandler(options: HiveMemServerOptions = {}): HiveMe
         }
       }
       if (method === "GET" && url.pathname === "/dashboard/api/memory-options") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 200, store.dashboardMemoryOptions(principal));
         return;
       }
       if (method === "GET" && url.pathname === "/dashboard/api/graph/neighborhood") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 200, store.graphNeighborhood(principal, url.searchParams));
         return;
       }
       if (method === "GET" && url.pathname === "/dashboard/api/command-palette") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 200, store.commandPalette(principal));
         return;
       }
       if (method === "GET" && url.pathname === "/dashboard/api/conflicts") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 200, store.dashboardConflicts(principal, url.searchParams));
         return;
       }
       const dashboardConflictId = url.pathname.endsWith("/resolve") ? pathId(url.pathname.slice(0, -"/resolve".length), "/dashboard/api/conflicts/") : undefined;
       if (dashboardConflictId && method === "POST") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 200, store.resolveDashboardConflict(principal, dashboardConflictId, await readBody(request)));
         return;
       }
       if (method === "GET" && url.pathname === "/dashboard/api/consolidation/status") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 200, store.consolidationStatus(principal, url.searchParams));
         return;
       }
       if (method === "GET" && url.pathname === "/dashboard/api/consolidation/logs") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 200, store.consolidationLogs(principal, url.searchParams));
         return;
       }
       const dashboardConsolidationRunId = pathId(url.pathname, "/dashboard/api/consolidation/logs/");
       if (dashboardConsolidationRunId && method === "GET") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 200, store.consolidationLog(principal, dashboardConsolidationRunId));
         return;
       }
       if (method === "POST" && url.pathname === "/dashboard/api/lifecycle/retention/apply") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 200, store.applyRetention(principal, await readBody(request)));
         return;
       }
       if (method === "POST" && url.pathname === "/dashboard/api/lifecycle/forget-me") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 200, store.forgetSubject(principal, await readBody(request)));
         return;
       }
       if (method === "POST" && url.pathname === "/dashboard/api/archive/search") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         searchLimiter.take(principal.agentId);
         await sendJson(response, 200, store.searchArchive(principal, await readBody(request)));
         return;
       }
       if (method === "POST" && url.pathname === "/dashboard/api/memories/compactions") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 201, store.createCompaction(principal, await readBody(request)));
         return;
       }
       if (method === "POST" && url.pathname === "/dashboard/api/memories/negotiations") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 202, store.createNegotiation(principal, await readBody(request)));
         return;
       }
       if (method === "POST" && url.pathname === "/dashboard/api/memories/multimodal") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 200, store.createMultimodalReference(principal, await readBody(request)));
         return;
       }
       if (method === "POST" && url.pathname === "/dashboard/api/memories/critic/review") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 200, store.criticReview(principal, await readBody(request)));
         return;
       }
       if (method === "POST" && url.pathname === "/dashboard/api/reasoning/providers/compare") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         await sendJson(response, 200, store.compareReasoningProviders(principal));
         return;
       }
       if (url.pathname.startsWith("/dashboard/api/peers/")) {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         const parts = pathParts(url.pathname);
         const peerId = parts[3];
         if (peerId && parts.length === 5 && parts[4] === "conclusions" && method === "GET") {
@@ -873,21 +897,21 @@ export function createHiveMemHandler(options: HiveMemServerOptions = {}): HiveMe
       }
 
       if (method === "POST" && url.pathname === "/dashboard/api/context/preview") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         searchLimiter.take(principal.agentId);
         await sendJson(response, 200, store.context(principal, await readBody(request)));
         return;
       }
 
       if (method === "POST" && url.pathname === "/dashboard/api/search/explain") {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         searchLimiter.take(principal.agentId);
         await sendJson(response, 200, store.search(principal, await readBody(request), true));
         return;
       }
 
       if (url.pathname.startsWith("/dashboard/api/agents/")) {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         const dashboardAgentMemoriesId = url.pathname.endsWith("/memories") ? pathId(url.pathname.slice(0, -"/memories".length), "/dashboard/api/agents/") : undefined;
         if (dashboardAgentMemoriesId && method === "GET") {
           const { offset, limit } = pagination(url.searchParams, 10, 100);
@@ -903,7 +927,7 @@ export function createHiveMemHandler(options: HiveMemServerOptions = {}): HiveMe
       }
 
       if (url.pathname.startsWith("/dashboard/api/memories")) {
-        const principal = dashboardCookieAuth(request, jwtSecret, isRevoked, store);
+        const principal = dashboardCookieAuth(request, response, requestId, jwtSecret, isRevoked, store);
         if (method === "POST" && url.pathname === "/dashboard/api/memories") {
           const body = await readBody(request);
           if (body && typeof body === "object" && !Array.isArray(body) && "agent_id" in body && body.agent_id !== principal.agentId) {

@@ -1,4 +1,5 @@
 import { semanticConfig, SemanticIndex } from "./semantic-index.js";
+import { MULTIMODAL_REFERENCE_METADATA_MAX_BYTES, principalQuotasFromEnv, QuotaExceededError, type PrincipalQuotas } from './quotas.js';
 import { actorCredentialDigest, actorCredentialSchema, actorReceiptCipher, DEFAULT_RENEWAL_GRACE_SECONDS } from './actor-credentials.js';
 import { signToken } from './auth.js';
 import { allowedPrivateWebhookHost, deliverWebhook, WebhookDeliveryError, type WebhookRequest } from "./webhook-transport.js";
@@ -391,6 +392,18 @@ function parseMemoryCreate(body: unknown): MemoryCreate {
     supersedes: optionalNullableString(raw.supersedes, "supersedes") ?? null,
     confidence_reason: optionalNullableString(raw.confidence_reason, "confidence_reason") ?? null,
   };
+}
+
+/**
+ * Memory metadata keys only the server writes. They say which server pipeline produced a record
+ * and what authority its text carries, so a writer cannot claim them for its own memory.
+ */
+export const SERVER_OWNED_MEMORY_METADATA = ["content_kind", "instruction_authority", "publication_origin"] as const;
+
+function assertNoServerOwnedMetadata(metadata: JsonObject | undefined): void {
+  if (!metadata) return;
+  for (const key of SERVER_OWNED_MEMORY_METADATA)
+    if (Object.hasOwn(metadata, key)) throw new ValidationError(`metadata.${key} is set by the server and cannot be supplied`);
 }
 
 /** One `confidence_provenance` entry: who set the confidence, from what, and why. */
@@ -1183,7 +1196,10 @@ export class InMemoryHiveMemStore {
     return { ready, state, managed: this.workerManaged, enabled: this.workerEnabled, running: this.workerRunning, heartbeat: this.workerHeartbeat, last_success: this.workerLastSuccess, error: this.workerError, recovered_on_startup: this.recoveredOnStartup, pending_jobs: pending.length, oldest_pending_seconds: pending.length ? Math.max(...pending.map((job) => Math.max(0, (Date.now() - Date.parse(job.created_at)) / 1000))) : null };
   }
 
-  constructor(options: { snapshot?: HiveMemSnapshot; persistence?: HiveMemPersistence; webhookTransport?: (request: WebhookRequest) => Promise<number> } = {}) {
+  private readonly quotas: PrincipalQuotas;
+
+  constructor(options: { snapshot?: HiveMemSnapshot; persistence?: HiveMemPersistence; webhookTransport?: (request: WebhookRequest) => Promise<number>; quotas?: Partial<PrincipalQuotas> } = {}) {
+    this.quotas = { ...principalQuotasFromEnv(), ...options.quotas };
     this.webhookTransport = options.webhookTransport ?? deliverWebhook;
     this.persistence = options.persistence ?? null;
     if (options.snapshot) this.hydrate(options.snapshot);
@@ -1350,8 +1366,14 @@ export class InMemoryHiveMemStore {
   }
 
   createMemory(principal: AuthPrincipal, body: unknown): MemoryRecord {
+    return this.storeNewMemory(principal, body, {});
+  }
+
+  /** `serverMetadata` holds the server-owned keys of a record a server pipeline writes. */
+  private storeNewMemory(principal: AuthPrincipal, body: unknown, serverMetadata: JsonObject): MemoryRecord {
     this.ensureAgent(principal.agentId);
     const { confidence_reason: confidenceReason, ...parsed } = parseMemoryCreate(body);
+    assertNoServerOwnedMetadata(parsed.metadata);
     this.assertWorkspacePermission(principal, parsed.workspace_id ?? "default", "write");
     const timestamp = nowIso();
     const superseded = parsed.supersedes ? this.getMemory(principal, parsed.supersedes) : null;
@@ -1367,7 +1389,7 @@ export class InMemoryHiveMemStore {
       confidence: parsed.confidence ?? 0.8,
       importance: parsed.importance ?? 0.5,
       tags: parsed.tags ?? [],
-      metadata: parsed.metadata ?? {},
+      metadata: { ...parsed.metadata, ...serverMetadata },
       sensitivity: parsed.sensitivity ?? "internal",
       retention_class: parsed.retention_class ?? "standard",
       redaction_policy: parsed.redaction_policy ?? "none",
@@ -1445,7 +1467,11 @@ export class InMemoryHiveMemStore {
     }
     // Check every item before storing any: a rejected batch must not leave its first items behind
     // for the caller's corrected retry to duplicate.
-    for (const memory of raw.memories) this.assertWorkspacePermission(principal, parseMemoryCreate(memory).workspace_id ?? "default", "write");
+    for (const memory of raw.memories) {
+      const parsed = parseMemoryCreate(memory);
+      assertNoServerOwnedMetadata(parsed.metadata);
+      this.assertWorkspacePermission(principal, parsed.workspace_id ?? "default", "write");
+    }
     return raw.memories.map((memory) => this.createMemory(principal, memory));
   }
 
@@ -1491,7 +1517,7 @@ export class InMemoryHiveMemStore {
 
     for (const chunk of [...createdChunks, ...changedChunks]) {
       const existing = existingByKey.get(chunk.chunk_key);
-      const record = this.createMemory(principal, {
+      const record = this.storeNewMemory(principal, {
         content: chunk.content,
         type: "semantic",
         scope: "shared",
@@ -1515,12 +1541,9 @@ export class InMemoryHiveMemStore {
           content_hash: chunk.content_hash,
           heading: chunk.heading,
           entities: chunk.entities,
-          instruction_authority: "none",
-          content_kind: "project_source_chunk",
           freshness_class: "stable",
-          publication_origin: "operator_ingest",
         },
-      });
+      }, { instruction_authority: "none", content_kind: "project_source_chunk", publication_origin: "operator_ingest" });
       response.created_ids.push(record.id);
     }
     for (const memory of retired) {
@@ -1549,6 +1572,9 @@ export class InMemoryHiveMemStore {
     // moving it needs write access to (and a token that permits) the destination workspace.
     this.assertWorkspacePermission(principal, memory.workspace_id, "write");
     if (update.workspace_id !== undefined && update.workspace_id !== memory.workspace_id) this.assertWorkspacePermission(principal, update.workspace_id, "write");
+    // A replacement may repeat or drop a server-owned key, never set or change one.
+    if (update.metadata) for (const key of SERVER_OWNED_MEMORY_METADATA)
+      if (Object.hasOwn(update.metadata, key) && !isDeepStrictEqual(update.metadata[key], memory.metadata[key])) throw new ValidationError(`metadata.${key} is set by the server and cannot be changed`);
     const timestamp = nowIso();
     const confidenceChanged = update.confidence !== undefined && update.confidence !== memory.confidence;
     const updated: MemoryRecord = {
@@ -2236,6 +2262,14 @@ export class InMemoryHiveMemStore {
     const raw = asJsonObject(body, "negotiation request");
     const workspaceId = optionalString(raw.workspace_id, "workspace_id") ?? "default";
     this.assertWorkspacePermission(principal, workspaceId, "write");
+    // Every request queues its own scan, so one principal may hold only so many open at once.
+    const limit = this.quotas.openNegotiationsPerPrincipal;
+    if (limit > 0) {
+      let open = 0;
+      for (const queued of this.queueJobs.values())
+        if (queued.owner_agent_id === principal.agentId && queued.task_type === "conflict_scan" && queued.work_unit_key.startsWith("negotiation:") && (queued.status === "pending" || queued.status === "in_progress")) open += 1;
+      if (open >= limit) throw new QuotaExceededError(`This account already has ${limit} negotiation jobs waiting; let them finish or cancel one`);
+    }
     const job = this.enqueueJob({
       task_type: "conflict_scan",
       work_unit_key: "negotiation:" + workspaceId + ":" + nowIso(),
@@ -2252,8 +2286,17 @@ export class InMemoryHiveMemStore {
     const raw = asJsonObject(body, "multimodal reference");
     const workspaceId = optionalString(raw.workspace_id, "workspace_id") ?? "default";
     this.assertWorkspacePermission(principal, workspaceId, "write");
+    const metadata = optionalJsonObject(raw.metadata, "metadata") ?? {};
+    if (Buffer.byteLength(JSON.stringify(metadata)) > MULTIMODAL_REFERENCE_METADATA_MAX_BYTES) throw new ValidationError(`metadata must serialize to at most ${MULTIMODAL_REFERENCE_METADATA_MAX_BYTES} bytes`);
+    // References are kept, so each principal may store only so many.
+    const limit = this.quotas.multimodalReferencesPerPrincipal;
+    if (limit > 0) {
+      let stored = 0;
+      for (const operation of this.operations.values()) if (operation.kind === "multimodal-reference" && operation.actor === principal.agentId) stored += 1;
+      if (stored >= limit) throw new QuotaExceededError(`This account already stores ${limit} multimodal references, the most one account may keep`);
+    }
     const id = randomUUID();
-    const reference = { reference_id: id, workspace_id: workspaceId, media_type: optionalString(raw.media_type, "media_type") ?? "application/octet-stream", status: "recorded", metadata: optionalJsonObject(raw.metadata, "metadata") ?? {} };
+    const reference = { reference_id: id, workspace_id: workspaceId, media_type: optionalString(raw.media_type, "media_type") ?? "application/octet-stream", status: "recorded", metadata };
     this.operations.set(id, { id, kind: "multimodal-reference", actor: principal.agentId, ...reference }); this.queuePersistence();
     return reference;
   }
@@ -3134,7 +3177,19 @@ export class InMemoryHiveMemStore {
     if (policy.action !== 'disable' && !isAdmin(principal) && !principal.scopes.includes('admin:all') && policy.scopes.some(scope => !principal.scopes.includes(scope))) throw new ForbiddenError('Cannot grant Memory permissions the operator does not hold');
     const existing = this.agents.get(policy.agent_id);
     if (policy.action === 'enroll' && existing) throw new ConflictError('Agent already exists; preserve its identity and use reviewed rotation');
+    // Enrollment creates the agent record and with it the authority to rotate and disable the ID
+    // later. An ID already in use as an identity must not be taken that way just because it has
+    // no agent record yet. (A retry of a recorded enrollment was answered above.)
+    if (policy.action === 'enroll' && this.identityInUse(principal, policy.agent_id)) throw new ForbiddenError('This ID already belongs to an identity (a linked account or service, the caller, or a workspace owner) and cannot be enrolled as an agent');
     if (policy.action !== 'enroll' && !existing) throw new NotFoundError('Agent does not exist');
+    if (existing && policy.action !== 'enroll') {
+      // The installer-provisioned administrator is never rotated, renewed or disabled here.
+      if (existing.metadata.hive_admin_account !== undefined) throw new ForbiddenError('The administrator identity is not managed through agent credential operations');
+      // admin:agents alone reaches only agents this operator already ran a credential operation
+      // for. Workspace membership is no reason: a workspace admin can add any agent as a member.
+      // Administrators keep their full reach.
+      if (!isAdmin(principal) && !this.operatorHasCredentialRecord(owner, policy.agent_id)) throw new ForbiddenError('This operator has no credential operation on record for the agent; an administrator must act on it');
+    }
     if ((policy.action === 'rotate' || renew) && existing && (existing as AgentInfo & { active?: boolean }).active === false) throw new ConflictError(`Disabled agents cannot ${policy.action}`);
     if (renew) {
       // A renewal extends what the agent already holds; it never adds a permission. Both the
@@ -3163,8 +3218,10 @@ export class InMemoryHiveMemStore {
     if (grace) metadata.token_generation_grace = grace; else delete metadata.token_generation_grace;
     this.agents.set(policy.agent_id, {
       ...(existing ?? { agent_id: policy.agent_id, created_at: nowIso(), memory_counts: {} }),
-      display_name: policy.display_name, description: policy.description,
-      ...(policy.action === 'disable' ? { active: false } : {}),
+      // Disabling contains an agent; it keeps the name and description the agent had.
+      ...(existing && policy.action === 'disable'
+        ? { display_name: existing.display_name, description: existing.description, active: false }
+        : { display_name: policy.display_name, description: policy.description }),
       metadata,
     });
     const workspace = this.workspaces.get(policy.workspace_id);
@@ -3175,6 +3232,37 @@ export class InMemoryHiveMemStore {
       token_generation: generation, ...(policy.action === 'disable' ? {} : { expires_at: new Date(deadline).toISOString() }),
       ...(renew ? { previous_credential_valid_until: String(result.previous_credential_valid_until) } : {}) });
     return result;
+  }
+
+  /** IDs the server knows as identities without an agent record: linked accounts and services. */
+  private readonly reservedIdentityIds = new Set<string>();
+
+  /** The server names the local IDs of its configured account and service links; they are never enrolled as agents. */
+  reserveIdentityIds(ids: Iterable<string>): void {
+    for (const id of ids) this.reservedIdentityIds.add(id);
+  }
+
+  /** Whether `agentId` is in use as an identity although it may have no agent record. */
+  private identityInUse(principal: AuthPrincipal, agentId: string): boolean {
+    if (agentId === principal.agentId || this.reservedIdentityIds.has(agentId)) return true;
+    // Archived workspaces count too: their owner can restore them.
+    for (const workspace of this.workspaces.values())
+      if (workspace.owner_agent_id === agentId || workspace.members.some(member => member.agent_id === agentId && member.role === 'owner')) return true;
+    return false;
+  }
+
+  /**
+   * Whether this operator is on record as having run a credential operation for the agent: its
+   * enrollment, or a later rotate, renew or disable. Only a successful operation writes such a
+   * record, and a non-administrator needs an earlier one to run the next, so the chain starts at
+   * the operator's own enrollment of the agent (or at an operation it ran before this was
+   * checked). Nothing the operator can change elsewhere, such as workspace membership, counts.
+   * These records are kept for the life of the store; only queue receipts are ever pruned.
+   */
+  private operatorHasCredentialRecord(owner: string, agentId: string): boolean {
+    for (const operation of this.operations.values())
+      if (operation.kind === 'actor-credential' && operation.agent_id === agentId && operation.owner === owner) return true;
+    return false;
   }
 
   acknowledgeActorCredentials(principal: AuthPrincipal, operationId: string): void {
@@ -3302,14 +3390,39 @@ export class InMemoryHiveMemStore {
   listAgents(principal: AuthPrincipal): AgentInfo[] {
     this.ensureAgent(principal.agentId);
     return [...this.agents.values()]
-      .map((agent) => ({ ...agent, memory_counts: this.memoryCountsForAgent(agent.agent_id) }))
+      .map((agent) => this.agentView(principal, agent))
       .sort((left, right) => left.agent_id.localeCompare(right.agent_id));
   }
 
-  getAgent(_principal: AuthPrincipal, agentId: string): AgentInfo {
+  getAgent(principal: AuthPrincipal, agentId: string): AgentInfo {
     const agent = this.agents.get(agentId);
     if (!agent) throw new NotFoundError("Agent '" + agentId + "' not found");
-    return { ...agent, memory_counts: this.memoryCountsForAgent(agentId) };
+    return this.agentView(principal, agent);
+  }
+
+  /**
+   * What a caller sees of an agent record. Administrators get the stored record with every
+   * count. Anyone else gets the public fields only (never the stored metadata), and counts of
+   * the memories they can read: all of their own, and for another agent its shared memories
+   * in workspaces the caller can read.
+   */
+  private agentView(principal: AuthPrincipal, agent: AgentInfo & { metadata: JsonObject }): AgentInfo {
+    if (isAdmin(principal)) return { ...agent, memory_counts: this.memoryCountsForAgent(agent.agent_id) };
+    const own = principal.agentId === agent.agent_id;
+    const readable = new Map<string, boolean>();
+    const visible = (memory: MemoryRecord): boolean => {
+      if (own) return true;
+      if (memory.scope !== "shared" || !canRead(memory, principal)) return false;
+      let allowed = readable.get(memory.workspace_id);
+      if (allowed === undefined) { allowed = this.canReadWorkspace(principal, memory.workspace_id); readable.set(memory.workspace_id, allowed); }
+      return allowed;
+    };
+    return {
+      agent_id: agent.agent_id, display_name: agent.display_name, description: agent.description, created_at: agent.created_at,
+      ...(agent.updated_at !== undefined ? { updated_at: agent.updated_at } : {}),
+      ...(agent.active !== undefined ? { active: agent.active } : {}),
+      memory_counts: this.memoryCountsForAgent(agent.agent_id, visible),
+    };
   }
 
   updateAgent(principal: AuthPrincipal, agentId: string, body: unknown): AgentInfo {
@@ -3435,11 +3548,11 @@ export class InMemoryHiveMemStore {
     this.queuePersistence();
   }
 
-  private memoryCountsForAgent(agentId: string): Record<string, number> {
+  private memoryCountsForAgent(agentId: string, visible: (memory: MemoryRecord) => boolean = () => true): Record<string, number> {
     const counts: Record<string, number> = {};
     for (const scope of memoryScopes) for (const type of memoryTypes) counts[scope + "_" + type] = 0;
     for (const memory of this.memories.values()) {
-      if (memory.agent_id !== agentId || memory.deleted_at) continue;
+      if (memory.agent_id !== agentId || memory.deleted_at || !visible(memory)) continue;
       const key = memory.scope + "_" + memory.type;
       counts[key] = (counts[key] ?? 0) + 1;
     }

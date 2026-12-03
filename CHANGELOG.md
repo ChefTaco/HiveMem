@@ -1,5 +1,87 @@
 # Changelog
 
+## [Unreleased]
+
+### Upgrade notes
+
+- `POST /v1/actor-credentials/{operationId}`: a caller that holds `admin:agents` without the
+  admin role can rotate, renew or disable only an agent it already ran a credential operation
+  for under the same identity: it enrolled the agent, or rotated or renewed it before this
+  release. Those operation records are kept for the life of the store, so agents a fleet
+  manager enrolled stay manageable and nothing needs to be re-enrolled. Workspace membership
+  no longer counts, and `renew` still needs the agent to be a member of the named workspace.
+  Two cases now answer `403` for a non-administrator: an agent that was registered another way
+  (for example `POST /v1/agents/register`) and only added to the operator's workspace, and an
+  agent enrolled under a different operator identity (a fleet manager moved from a static
+  token to an Oathweave service link, or to another local account, and has not rotated or
+  renewed the agent since). For those, an administrator runs the operation, or the operator's
+  credential is given `admin:all` for one rotation or renewal, which puts it on record.
+- `enroll` on `POST /v1/actor-credentials/{operationId}` answers `403` for an ID that is
+  already an identity without an agent record: the local ID of a configured account or
+  service link, the caller's own ID, and the owner (or an owner-role member) of any workspace.
+  Agent IDs a fleet manager generates for its agents are unaffected, and a retried enrollment
+  still replays its receipt.
+- `/dashboard/api/memory-options`, `/dashboard/api/command-palette` and
+  `/dashboard/api/search/explain` now need `memories:read`, like the searches under `/v1`.
+  A cookie token without that scope gets `403` there. No suite client calls these routes;
+  HiveXUI uses `/v1`.
+
+- `GET /v1/agents` and `GET /v1/agents/{id}` answer a non-administrator with the public
+  fields only: `agent_id`, `display_name`, `description`, `created_at`, `updated_at`, `active`
+  and `memory_counts`. The stored `metadata` object is no longer included, and the counts for
+  another agent cover only shared memories in workspaces the caller can read (its `private_*`
+  counts are 0). An agent still sees all of its own counts. Administrators (`admin:all` or
+  the admin role) get the same records as before. A non-administrator client that read
+  `metadata` from these routes must use an administrator credential.
+
+- Memory metadata: `content_kind`, `instruction_authority` and `publication_origin` are
+  written by the server only. `POST /v1/memories` and `POST /v1/memories/batch` answer `422`
+  when the request supplies one, and `PUT /v1/memories/{id}` answers `422` when a replacement
+  sets or changes one (repeating the stored value, or leaving the key out, is still accepted).
+  Knowledge source sync is unchanged and no suite client sends these keys; a custom client
+  that did must stop sending them. Memories already stored are not rewritten.
+- Hermes plugin: each line of the injected `<hivemem-context>` block now also carries
+  `publisher=<agent id>` and `own`, `foreign` or `unverified`, and the block's first lines
+  explain the marks. Redeploy the plugin on agent hosts to get it; older plugins keep working.
+
+- New limits per account, both with defaults that leave ordinary use alone:
+  `HIVEMEM_MULTIMODAL_REFERENCES_PER_PRINCIPAL` (default `1000` stored references) and
+  `HIVEMEM_OPEN_NEGOTIATIONS_PER_PRINCIPAL` (default `20` pending or running jobs). A request
+  beyond one answers `429`; `0` turns a limit off. The `metadata` of one multimodal reference
+  may serialize to at most 16384 bytes (`422` beyond). References already stored stay; an
+  account already over the limit cannot add more until the limit is raised.
+
+### Security
+
+- `POST /v1/memories/multimodal` and `POST /v1/memories/negotiations` are bounded per
+  account. Before, one credential could add stored references and queued scans without limit.
+- Every token the server signs carries an issuer, an audience and a `jti`, and signing fails
+  if a caller of the signing function blanks one out. Tokens issued before these claims
+  existed are still accepted.
+- A writer can no longer label its own memory as a synced project source or give it an
+  instruction authority: the metadata keys that say which server pipeline produced a record
+  are reserved for the server. This also stops another account from claiming a knowledge
+  source before its publisher syncs it.
+- The Hermes plugin shows who really published each recalled memory and whether it is the
+  agent's own, from the server's record instead of the memory's own labels.
+- The agent directory no longer shows every agent the stored record of every other agent.
+  That record carries credential bookkeeping (generation, deadline, granted scopes, the
+  identity link of a provisioned administrator) and the number of private memories.
+- The `/dashboard/api/*` compatibility routes no longer skip permission checks or the audit
+  trail. A route with no `/v1` route of the same path was served to any valid token, so a
+  token without `memories:read` could search through `/dashboard/api/search/explain`; each
+  now needs a scope and a route none covers is refused. Changes made through these routes
+  are written to the audit trail and the audit export like their `/v1` counterparts.
+- Agent credential operations check the target, not only the workspace named in the request.
+  Before, any `admin:agents` holder that administered one workspace could rotate or disable
+  every agent on the server. Authority now rests on the operator's own earlier credential
+  operation for that agent, which it cannot grant itself, and not on workspace membership.
+  Enrollment can no longer be used to take over an ID that is in use as an identity but has
+  no agent record (a linked service or account, a workspace owner) and then rotate or disable
+  it. The administrator identity a Hive installation provisions can no
+  longer be rotated, renewed or disabled through this route by anyone, and `disable` no longer
+  overwrites the agent's display name and description.
+
 ## [1.13.1] - 2026-12-02
 
 ### Security

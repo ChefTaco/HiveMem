@@ -53,6 +53,24 @@ it does not create another account or rotate its generation. Credentials retain
 their original absolute deadline across rotation. Rotation/disable invalidates
 older credential generations and recovery receipts at once.
 
+Rotate, renew and disable reach only an agent the operator already ran a credential
+operation for through this API: it enrolled the agent, or rotated, renewed or disabled
+it before. The stored operation records, which are kept for the life of the store, are
+the evidence. Workspace membership gives no such authority, because a workspace
+administrator can add any agent as a member. A HiveMem administrator (`admin:all` or
+the admin role) may act on any agent, and an operation it runs is recorded under its
+own identity. The administrator identity a Hive installation provisions is never a
+target, for any caller. `disable` keeps the agent's display name and description; the
+values in the request are ignored.
+
+`enroll` creates the agent, and with it the authority to rotate and disable that ID
+later, so it refuses an ID that is already an identity even when no agent record
+exists for it yet (`403`): the local ID of a configured account or service link
+(`HIVEMEM_OATHWEAVE_IDENTITIES_JSON`, `HIVEMEM_OATHWEAVE_SERVICES_JSON`), the caller's
+own ID, and the owner (or a member with the owner role) of any workspace. An ID that
+already has an agent record still answers `409`. A retry of a recorded enrollment is
+answered from its receipt as before.
+
 `renew` is the one action that sets a new deadline, again at most 720 hours ahead.
 It applies only to an existing, active agent and never adds a permission: the
 requested scopes must be held by the agent's workspace membership (when the
