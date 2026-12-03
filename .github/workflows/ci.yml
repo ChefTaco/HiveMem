@@ -24,7 +24,10 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           package-manager-cache: false
-      - run: sudo apt-get update -qq && sudo apt-get install -y ripgrep
+      - name: Install ripgrep
+        # A pinned, checksummed upstream release: no APT index refresh to stall on.
+        timeout-minutes: 5
+        run: bash scripts/ci/install-ripgrep.sh
       - run: npm run bootstrap
       - name: Audit production dependencies
         run: |
