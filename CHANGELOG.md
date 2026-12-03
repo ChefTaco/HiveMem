@@ -1,6 +1,11 @@
 # Changelog
 
-## [Unreleased]
+## [1.15.0] - 2026-12-03
+
+One addition for administrators: the credential action `assign`, which hands the renewal of an
+existing agent to a named operator. `GET /v1/capabilities` reports
+`actor_credential_assignment: assign-v1`, and `GET /v1/auth/me` returns the caller's
+`credential_operator`. No migration and no configuration change.
 
 ### Added
 
@@ -29,6 +34,9 @@
 
 ### Upgrade notes
 
+- Migrations: none. The storage format is unchanged (`managed-format-1` is still the latest),
+  so a Hive suite upgrade does not need `--allow-migrations` for HiveMem. No setting is new,
+  renamed or given another default.
 - Nothing changes until an administrator assigns an operator. The four existing actions keep
   their request format, their operation IDs and their receipts; no migration, no new setting.
 - An assignment makes the named operator an operator of record for the agent, like the
