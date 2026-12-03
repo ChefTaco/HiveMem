@@ -25,8 +25,24 @@
   the admin role) get the same records as before. A non-administrator client that read
   `metadata` from these routes must use an administrator credential.
 
+- Memory metadata: `content_kind`, `instruction_authority` and `publication_origin` are
+  written by the server only. `POST /v1/memories` and `POST /v1/memories/batch` answer `422`
+  when the request supplies one, and `PUT /v1/memories/{id}` answers `422` when a replacement
+  sets or changes one (repeating the stored value, or leaving the key out, is still accepted).
+  Knowledge source sync is unchanged and no suite client sends these keys; a custom client
+  that did must stop sending them. Memories already stored are not rewritten.
+- Hermes plugin: each line of the injected `<hivemem-context>` block now also carries
+  `publisher=<agent id>` and `own`, `foreign` or `unverified`, and the block's first lines
+  explain the marks. Redeploy the plugin on agent hosts to get it; older plugins keep working.
+
 ### Security
 
+- A writer can no longer label its own memory as a synced project source or give it an
+  instruction authority: the metadata keys that say which server pipeline produced a record
+  are reserved for the server. This also stops another account from claiming a knowledge
+  source before its publisher syncs it.
+- The Hermes plugin shows who really published each recalled memory and whether it is the
+  agent's own, from the server's record instead of the memory's own labels.
 - The agent directory no longer shows every agent the stored record of every other agent.
   That record carries credential bookkeeping (generation, deadline, granted scopes, the
   identity link of a provisioned administrator) and the number of private memories.

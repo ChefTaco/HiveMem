@@ -296,7 +296,7 @@ Store a new memory. The server embeds the text automatically — no local embedd
 | `confidence` | float | no | `0.8` | Confidence score 0.0–1.0 |
 | `importance` | float | no | auto-computed | Importance score 0.0–1.0 |
 | `tags` | string[] | no | `[]` | Categorization tags (max 20, each max 64 chars) |
-| `metadata` | object | no | `{}` | Caller-defined metadata retained as evidence; only documented exact search filters are queryable |
+| `metadata` | object | no | `{}` | Caller-defined metadata retained as evidence; only documented exact search filters are queryable. The keys `content_kind`, `instruction_authority` and `publication_origin` are written by the server only (knowledge source sync sets them); a create or batch create that supplies one returns `422` |
 | `sensitivity` | string | no | `internal` | `public`, `internal`, `sensitive`, or `restricted` |
 | `retention_class` | string | no | `standard` | Operator-defined retention label for policy/prune workflows |
 | `redaction_policy` | string | no | `none` | `none`, `redact`, or `exclude`; search/context exclude `exclude` unless sensitive access is requested and authorized |
@@ -570,7 +570,7 @@ Only the memory owner can update, and only with workspace write access where the
 | `confidence` | float | New confidence 0.0–1.0 |
 | `importance` | float | New importance 0.0–1.0 |
 | `tags` | string[] | New tags |
-| `metadata` | object | Replace metadata |
+| `metadata` | object | Replace metadata. A server-owned key (`content_kind`, `instruction_authority`, `publication_origin`) may be repeated with its stored value or left out; setting or changing one returns `422` |
 | `workspace_id` | string | Move the memory to a workspace (requires write access there too) |
 | `session_id` | string | Move or attach the memory to a session |
 | `expires_at` | datetime | New expiration |

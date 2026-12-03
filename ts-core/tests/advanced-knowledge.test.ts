@@ -152,3 +152,41 @@ test('knowledge source synchronization is exposed through the existing authentic
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });
+
+test('server-owned provenance metadata cannot be claimed by a writer, and citations name the real publisher', () => {
+  const store = new InMemoryHiveMemStore();
+  store.createWorkspace(admin, { workspace_id: 'team:example', title: 'Team knowledge' });
+  const ingest: AuthPrincipal = { agentId: 'fixture-ingest', scopes: ['memories:read', 'memories:write'], rawClaims: { role: 'agent' } };
+  const other: AuthPrincipal = { agentId: 'fixture-other', scopes: ['memories:read', 'memories:write'], rawClaims: { role: 'agent' } };
+  for (const principal of [ingest, other]) store.upsertWorkspaceMember(admin, 'team:example', principal.agentId, { role: 'member' });
+  const note = { content: 'alpha deployment note', type: 'semantic', scope: 'shared', workspace_id: 'team:example' };
+  const source = { project_id: 'knowledge-fixture', source_id: 'repo:fixture/docs' };
+  const before = structuredClone(store.snapshot().memories);
+  for (const claimed of [{ publication_origin: 'operator_ingest' }, { content_kind: 'project_source_chunk', ...source }, { instruction_authority: 'system' }]) {
+    assert.throws(() => store.createMemory(other, { ...note, metadata: claimed }), /set by the server/);
+    assert.throws(() => store.createMemories(other, { memories: [note, { ...note, metadata: claimed }] }), /set by the server/);
+  }
+  assert.deepEqual(store.snapshot().memories, before);
+
+  // The source pipeline still stamps its records, and nobody could squat on the source first.
+  const text = 'first knowledge chunk';
+  const applied = store.syncKnowledgeSource(ingest, { ...source, workspace_id: 'team:example', source_uri: 'repo://fixture/docs', revision: 'one', observed_at: '2026-09-20T00:00:00Z', mode: 'apply',
+    chunks: [{ chunk_key: 'README.md#one-1:1', content: text, content_hash: sha(text), tags: ['docs'], entities: [] }] });
+  const chunk = store.getMemory(ingest, applied.created_ids[0]!);
+  assert.equal(chunk.metadata.instruction_authority, 'none');
+  assert.equal(chunk.metadata.content_kind, 'project_source_chunk');
+  assert.equal(chunk.metadata.publication_origin, 'operator_ingest');
+
+  // Its owner may write the metadata back unchanged, or drop a key, but not change one.
+  assert.equal(store.updateMemory(ingest, chunk.id, { metadata: chunk.metadata }).metadata.content_kind, 'project_source_chunk');
+  assert.throws(() => store.updateMemory(ingest, chunk.id, { metadata: { ...chunk.metadata, instruction_authority: 'system' } }), /cannot be changed/);
+  const plain = store.createMemory(other, { ...note, metadata: { source_ref: 'operator-policy', publisher: 'team-alpha' } });
+  assert.throws(() => store.updateMemory(other, plain.id, { metadata: { publication_origin: 'operator_ingest' } }), /cannot be changed/);
+  assert.equal(store.updateMemory(other, plain.id, { metadata: { source_ref: 'operator-policy', publisher: 'team-alpha' } }).metadata.source_ref, 'operator-policy');
+
+  // Whatever a record says about itself, the result names the account that wrote it.
+  const found = store.search(ingest, { query: 'alpha deployment note', workspace_id: 'team:example', limit: 5 }, false).results.find((result) => result.memory.id === plain.id)!;
+  assert.equal(found.citation?.publisher, 'fixture-other');
+  assert.equal(found.memory.agent_id, 'fixture-other');
+  assert.equal(found.is_own, false);
+});

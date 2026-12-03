@@ -393,6 +393,18 @@ function parseMemoryCreate(body: unknown): MemoryCreate {
   };
 }
 
+/**
+ * Memory metadata keys only the server writes. They say which server pipeline produced a record
+ * and what authority its text carries, so a writer cannot claim them for its own memory.
+ */
+export const SERVER_OWNED_MEMORY_METADATA = ["content_kind", "instruction_authority", "publication_origin"] as const;
+
+function assertNoServerOwnedMetadata(metadata: JsonObject | undefined): void {
+  if (!metadata) return;
+  for (const key of SERVER_OWNED_MEMORY_METADATA)
+    if (Object.hasOwn(metadata, key)) throw new ValidationError(`metadata.${key} is set by the server and cannot be supplied`);
+}
+
 /** One `confidence_provenance` entry: who set the confidence, from what, and why. */
 function confidenceProvenance(principal: AuthPrincipal, at: string, oldConfidence: number | null, newConfidence: number, reason: string): JsonObject {
   return { at, actor_agent_id: principal.agentId, old_confidence: oldConfidence, new_confidence: newConfidence, reason, source: "api" };
@@ -1350,8 +1362,14 @@ export class InMemoryHiveMemStore {
   }
 
   createMemory(principal: AuthPrincipal, body: unknown): MemoryRecord {
+    return this.storeNewMemory(principal, body, {});
+  }
+
+  /** `serverMetadata` holds the server-owned keys of a record a server pipeline writes. */
+  private storeNewMemory(principal: AuthPrincipal, body: unknown, serverMetadata: JsonObject): MemoryRecord {
     this.ensureAgent(principal.agentId);
     const { confidence_reason: confidenceReason, ...parsed } = parseMemoryCreate(body);
+    assertNoServerOwnedMetadata(parsed.metadata);
     this.assertWorkspacePermission(principal, parsed.workspace_id ?? "default", "write");
     const timestamp = nowIso();
     const superseded = parsed.supersedes ? this.getMemory(principal, parsed.supersedes) : null;
@@ -1367,7 +1385,7 @@ export class InMemoryHiveMemStore {
       confidence: parsed.confidence ?? 0.8,
       importance: parsed.importance ?? 0.5,
       tags: parsed.tags ?? [],
-      metadata: parsed.metadata ?? {},
+      metadata: { ...parsed.metadata, ...serverMetadata },
       sensitivity: parsed.sensitivity ?? "internal",
       retention_class: parsed.retention_class ?? "standard",
       redaction_policy: parsed.redaction_policy ?? "none",
@@ -1445,7 +1463,11 @@ export class InMemoryHiveMemStore {
     }
     // Check every item before storing any: a rejected batch must not leave its first items behind
     // for the caller's corrected retry to duplicate.
-    for (const memory of raw.memories) this.assertWorkspacePermission(principal, parseMemoryCreate(memory).workspace_id ?? "default", "write");
+    for (const memory of raw.memories) {
+      const parsed = parseMemoryCreate(memory);
+      assertNoServerOwnedMetadata(parsed.metadata);
+      this.assertWorkspacePermission(principal, parsed.workspace_id ?? "default", "write");
+    }
     return raw.memories.map((memory) => this.createMemory(principal, memory));
   }
 
@@ -1491,7 +1513,7 @@ export class InMemoryHiveMemStore {
 
     for (const chunk of [...createdChunks, ...changedChunks]) {
       const existing = existingByKey.get(chunk.chunk_key);
-      const record = this.createMemory(principal, {
+      const record = this.storeNewMemory(principal, {
         content: chunk.content,
         type: "semantic",
         scope: "shared",
@@ -1515,12 +1537,9 @@ export class InMemoryHiveMemStore {
           content_hash: chunk.content_hash,
           heading: chunk.heading,
           entities: chunk.entities,
-          instruction_authority: "none",
-          content_kind: "project_source_chunk",
           freshness_class: "stable",
-          publication_origin: "operator_ingest",
         },
-      });
+      }, { instruction_authority: "none", content_kind: "project_source_chunk", publication_origin: "operator_ingest" });
       response.created_ids.push(record.id);
     }
     for (const memory of retired) {
@@ -1549,6 +1568,9 @@ export class InMemoryHiveMemStore {
     // moving it needs write access to (and a token that permits) the destination workspace.
     this.assertWorkspacePermission(principal, memory.workspace_id, "write");
     if (update.workspace_id !== undefined && update.workspace_id !== memory.workspace_id) this.assertWorkspacePermission(principal, update.workspace_id, "write");
+    // A replacement may repeat or drop a server-owned key, never set or change one.
+    if (update.metadata) for (const key of SERVER_OWNED_MEMORY_METADATA)
+      if (Object.hasOwn(update.metadata, key) && !isDeepStrictEqual(update.metadata[key], memory.metadata[key])) throw new ValidationError(`metadata.${key} is set by the server and cannot be changed`);
     const timestamp = nowIso();
     const confidenceChanged = update.confidence !== undefined && update.confidence !== memory.confidence;
     const updated: MemoryRecord = {

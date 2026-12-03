@@ -115,7 +115,7 @@ The provider exposes these Hermes tool schemas in `hybrid` and `tools` modes:
 Automatic hooks:
 
 - `queue_prefetch()` searches HiveMem in the background for upcoming turns using bounded graph expansion and token-Jaccard MMR.
-- `prefetch()` injects citation-marked `<hivemem-context>` as untrusted evidence when cached recall is available; recall failures stay silent.
+- `prefetch()` injects citation-marked `<hivemem-context>` as untrusted evidence when cached recall is available; recall failures stay silent. Each line carries `publisher=<agent id>` and `own` or `foreign`, taken from the server's record of who wrote the memory (`unverified` when an older server does not say), so a shared memory written by another agent is shown as that agent's claim whatever its tags or source label say.
 - `sync_turn()` stores completed conversation turns asynchronously.
 - `on_memory_write()` mirrors explicit Hermes memory writes as semantic memories.
 
