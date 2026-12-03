@@ -17,8 +17,19 @@
   A cookie token without that scope gets `403` there. No suite client calls these routes;
   HiveXUI uses `/v1`.
 
+- `GET /v1/agents` and `GET /v1/agents/{id}` answer a non-administrator with the public
+  fields only: `agent_id`, `display_name`, `description`, `created_at`, `updated_at`, `active`
+  and `memory_counts`. The stored `metadata` object is no longer included, and the counts for
+  another agent cover only shared memories in workspaces the caller can read (its `private_*`
+  counts are 0). An agent still sees all of its own counts. Administrators (`admin:all` or
+  the admin role) get the same records as before. A non-administrator client that read
+  `metadata` from these routes must use an administrator credential.
+
 ### Security
 
+- The agent directory no longer shows every agent the stored record of every other agent.
+  That record carries credential bookkeeping (generation, deadline, granted scopes, the
+  identity link of a provisioned administrator) and the number of private memories.
 - The `/dashboard/api/*` compatibility routes no longer skip permission checks or the audit
   trail. A route with no `/v1` route of the same path was served to any valid token, so a
   token without `memories:read` could search through `/dashboard/api/search/explain`; each

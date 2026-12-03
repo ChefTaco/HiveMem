@@ -3325,14 +3325,39 @@ export class InMemoryHiveMemStore {
   listAgents(principal: AuthPrincipal): AgentInfo[] {
     this.ensureAgent(principal.agentId);
     return [...this.agents.values()]
-      .map((agent) => ({ ...agent, memory_counts: this.memoryCountsForAgent(agent.agent_id) }))
+      .map((agent) => this.agentView(principal, agent))
       .sort((left, right) => left.agent_id.localeCompare(right.agent_id));
   }
 
-  getAgent(_principal: AuthPrincipal, agentId: string): AgentInfo {
+  getAgent(principal: AuthPrincipal, agentId: string): AgentInfo {
     const agent = this.agents.get(agentId);
     if (!agent) throw new NotFoundError("Agent '" + agentId + "' not found");
-    return { ...agent, memory_counts: this.memoryCountsForAgent(agentId) };
+    return this.agentView(principal, agent);
+  }
+
+  /**
+   * What a caller sees of an agent record. Administrators get the stored record with every
+   * count. Anyone else gets the public fields only (never the stored metadata), and counts of
+   * the memories they can read: all of their own, and for another agent its shared memories
+   * in workspaces the caller can read.
+   */
+  private agentView(principal: AuthPrincipal, agent: AgentInfo & { metadata: JsonObject }): AgentInfo {
+    if (isAdmin(principal)) return { ...agent, memory_counts: this.memoryCountsForAgent(agent.agent_id) };
+    const own = principal.agentId === agent.agent_id;
+    const readable = new Map<string, boolean>();
+    const visible = (memory: MemoryRecord): boolean => {
+      if (own) return true;
+      if (memory.scope !== "shared" || !canRead(memory, principal)) return false;
+      let allowed = readable.get(memory.workspace_id);
+      if (allowed === undefined) { allowed = this.canReadWorkspace(principal, memory.workspace_id); readable.set(memory.workspace_id, allowed); }
+      return allowed;
+    };
+    return {
+      agent_id: agent.agent_id, display_name: agent.display_name, description: agent.description, created_at: agent.created_at,
+      ...(agent.updated_at !== undefined ? { updated_at: agent.updated_at } : {}),
+      ...(agent.active !== undefined ? { active: agent.active } : {}),
+      memory_counts: this.memoryCountsForAgent(agent.agent_id, visible),
+    };
   }
 
   updateAgent(principal: AuthPrincipal, agentId: string, body: unknown): AgentInfo {
@@ -3458,11 +3483,11 @@ export class InMemoryHiveMemStore {
     this.queuePersistence();
   }
 
-  private memoryCountsForAgent(agentId: string): Record<string, number> {
+  private memoryCountsForAgent(agentId: string, visible: (memory: MemoryRecord) => boolean = () => true): Record<string, number> {
     const counts: Record<string, number> = {};
     for (const scope of memoryScopes) for (const type of memoryTypes) counts[scope + "_" + type] = 0;
     for (const memory of this.memories.values()) {
-      if (memory.agent_id !== agentId || memory.deleted_at) continue;
+      if (memory.agent_id !== agentId || memory.deleted_at || !visible(memory)) continue;
       const key = memory.scope + "_" + memory.type;
       counts[key] = (counts[key] ?? 0) + 1;
     }

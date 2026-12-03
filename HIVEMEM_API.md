@@ -1283,7 +1283,12 @@ Returns `{ "id": "...", "moved_to": "<agent_id>_private_episodic" }` or private 
 GET /v1/agents
 ```
 
-Returns all registered agents. Available to any authenticated agent.
+Returns all registered agents. Available to any authenticated agent with `agents:read`.
+Administrators get each stored record, including its `metadata`, and every memory count.
+Other callers get `agent_id`, `display_name`, `description`, `created_at`, `updated_at`,
+`active` and `memory_counts` only. For their own record the counts are complete; for another
+agent they count only the shared memories in workspaces the caller can read, so the
+`private_*` counts are 0.
 
 ### Register Agent (admin-only)
 
@@ -1310,7 +1315,8 @@ Requires admin JWT (`role=admin`). Creates the agent's private episodic and sema
 GET /v1/agents/{agent_id}
 ```
 
-Returns agent metadata and memory counts. Available to any authenticated agent.
+Returns one agent record with its memory counts, with the same fields and the same rule for
+non-administrators as `GET /v1/agents`.
 
 ### Agent Knowledge Profile
 
