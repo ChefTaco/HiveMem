@@ -35,8 +35,20 @@
   `publisher=<agent id>` and `own`, `foreign` or `unverified`, and the block's first lines
   explain the marks. Redeploy the plugin on agent hosts to get it; older plugins keep working.
 
+- New limits per account, both with defaults that leave ordinary use alone:
+  `HIVEMEM_MULTIMODAL_REFERENCES_PER_PRINCIPAL` (default `1000` stored references) and
+  `HIVEMEM_OPEN_NEGOTIATIONS_PER_PRINCIPAL` (default `20` pending or running jobs). A request
+  beyond one answers `429`; `0` turns a limit off. The `metadata` of one multimodal reference
+  may serialize to at most 16384 bytes (`422` beyond). References already stored stay; an
+  account already over the limit cannot add more until the limit is raised.
+
 ### Security
 
+- `POST /v1/memories/multimodal` and `POST /v1/memories/negotiations` are bounded per
+  account. Before, one credential could add stored references and queued scans without limit.
+- Every token the server signs carries an issuer, an audience and a `jti`, and signing fails
+  if a caller of the signing function blanks one out. Tokens issued before these claims
+  existed are still accepted.
 - A writer can no longer label its own memory as a synced project source or give it an
   instruction authority: the metadata keys that say which server pipeline produced a record
   are reserved for the server. This also stops another account from claiming a knowledge

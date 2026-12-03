@@ -149,6 +149,14 @@ export function signToken(secret: string, claims: JsonObject): string {
     jti: randomUUID(),
     ...claims,
   };
+  // Tokens from before these claims existed are still accepted (see verifyBearerToken), but no
+  // new token leaves without an issuer, an audience and an ID it can be revoked by.
+  const audience = completeClaims.aud;
+  const hasAudience = (typeof audience === "string" && audience.length > 0)
+    || (Array.isArray(audience) && audience.length > 0 && audience.every((item) => typeof item === "string" && item.length > 0));
+  if (typeof completeClaims.iss !== "string" || !completeClaims.iss.trim() || !hasAudience || typeof completeClaims.jti !== "string" || !completeClaims.jti.trim()) {
+    throw new Error("Issued tokens must carry an issuer, an audience and a jti");
+  }
   const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
   const payload = base64UrlEncode(JSON.stringify(completeClaims));
   const signature = createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");

@@ -1023,6 +1023,8 @@ POST /v1/memories/critic/review
 
 `/v1/lifecycle/retention/apply` evaluates or applies rules by workspace, tag, sensitivity, retention class, age, and action (`expire`, `archive`, `anonymize`, `summarize`, or `preserve`). `dry_run=true` returns affected records without mutating data. `/v1/lifecycle/forget-me` reports and optionally anonymizes or soft-deletes all manageable memories matching a subject. `/v1/archive/search` explicitly searches cold archived memories without changing normal live-memory search behavior.
 
+Each account may have at most `HIVEMEM_OPEN_NEGOTIATIONS_PER_PRINCIPAL` (default 20) negotiation jobs pending or running and at most `HIVEMEM_MULTIMODAL_REFERENCES_PER_PRINCIPAL` (default 1000) multimodal references stored; a request beyond either answers `429`. A multimodal reference's `metadata` may serialize to at most 16384 bytes (`422` beyond).
+
 Compaction records and memory-negotiation proposals are review artifacts stored as derived operator records. `POST /v1/memories/critic/review` is unavailable (501). Multimodal references are attached to memory metadata with URI, thumbnail, extracted text, and provenance so context APIs can include safe file/image/audio references without loading binary payloads into shared memory.
 
 ---
@@ -1461,7 +1463,7 @@ The maintenance answer (`503` while a managed upgrade runs) is still `{"error":"
 | `409` | `conflict` | Conflict (e.g., agent_id already registered) |
 | `413` | `too_large` | Request body over `HIVEMEM_MAX_BODY_BYTES` |
 | `422` | `invalid_request` | An `Idempotency-Key` reused for a different request |
-| `429` | `rate_limited` | Search, context or chat budget spent (`HIVEMEM_SEARCH_RATE_LIMIT_PER_MINUTE` per principal, default 600); wait for `Retry-After` seconds |
+| `429` | `rate_limited` | Search, context or chat budget spent (`HIVEMEM_SEARCH_RATE_LIMIT_PER_MINUTE` per principal, default 600); wait for `Retry-After` seconds. Also an account's quota of stored multimodal references (`HIVEMEM_MULTIMODAL_REFERENCES_PER_PRINCIPAL`, default 1000) or of open negotiation jobs (`HIVEMEM_OPEN_NEGOTIATIONS_PER_PRINCIPAL`, default 20) |
 | `501` | `not_implemented` | Operation unsupported in this runtime (see `GET /v1/capabilities/operations`) |
 | `503` | `unavailable` | Persistence unavailable (write outcome indeterminate), or a feature disabled |
 

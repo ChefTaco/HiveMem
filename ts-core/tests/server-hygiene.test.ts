@@ -9,6 +9,8 @@ import { signToken } from "../src/auth.js";
 import { QdrantHiveMemPersistence } from "../src/persistence.js";
 import { isHiveError } from "@hivemagnus/hive-common/errors";
 import { PrincipalRateLimiter, rateLimitedPath, searchRateLimitFromEnv } from "../src/rate-limit.js";
+import { MULTIMODAL_REFERENCE_METADATA_MAX_BYTES, principalQuotasFromEnv, QuotaExceededError } from "../src/quotas.js";
+import type { AuthPrincipal } from "../src/types.js";
 
 const secret = randomBytes(32).toString("hex");
 const token = (sub: string, scope = "memories:read memories:write context:read sessions:read sessions:write") =>
@@ -129,4 +131,31 @@ test("Qdrant failures leave the response body out of the error and responses are
     fake.closeAllConnections();
     await new Promise<void>((resolve) => fake.close(() => resolve()));
   }
+});
+
+test("each principal may keep only so many multimodal references and open negotiation jobs", () => {
+  const store = new InMemoryHiveMemStore({ quotas: { multimodalReferencesPerPrincipal: 2, openNegotiationsPerPrincipal: 2 } });
+  const first: AuthPrincipal = { agentId: "fixture-first", scopes: ["memories:write"], rawClaims: { role: "agent" } };
+  const second: AuthPrincipal = { agentId: "fixture-second", scopes: ["memories:write"], rawClaims: { role: "agent" } };
+  const reference = { media_type: "image/png", metadata: { uri: "https://media.example.com/fixture.png" } };
+  store.createMultimodalReference(first, reference);
+  store.createMultimodalReference(first, reference);
+  assert.throws(() => store.createMultimodalReference(first, reference), (error: unknown) => error instanceof QuotaExceededError && error.status === 429);
+  // One principal's use does not count against another.
+  assert.equal(store.createMultimodalReference(second, reference).status, "recorded");
+  assert.throws(() => store.createMultimodalReference(second, { ...reference, metadata: { note: "x".repeat(MULTIMODAL_REFERENCE_METADATA_MAX_BYTES) } }), /at most 16384 bytes/);
+
+  const jobs = [store.createNegotiation(first, {}), store.createNegotiation(first, {})];
+  assert.throws(() => store.createNegotiation(first, {}), (error: unknown) => error instanceof QuotaExceededError && error.status === 429);
+  assert.equal(typeof store.createNegotiation(second, {}).job_id, "string");
+  // A finished or cancelled job frees its place.
+  store.cancelQueueJob({ agentId: "fixture-admin", scopes: ["*"], rawClaims: { role: "admin" } }, String(jobs[0]!.job_id));
+  assert.equal(typeof store.createNegotiation(first, {}).job_id, "string");
+
+  // 0 turns a limit off; unset uses the defaults.
+  const open = new InMemoryHiveMemStore({ quotas: { multimodalReferencesPerPrincipal: 0, openNegotiationsPerPrincipal: 0 } });
+  for (let index = 0; index < 30; index += 1) { open.createMultimodalReference(first, reference); open.createNegotiation(first, {}); }
+  assert.deepEqual(principalQuotasFromEnv({}), { multimodalReferencesPerPrincipal: 1000, openNegotiationsPerPrincipal: 20 });
+  assert.equal(principalQuotasFromEnv({ HIVEMEM_OPEN_NEGOTIATIONS_PER_PRINCIPAL: "0" }).openNegotiationsPerPrincipal, 0);
+  for (const raw of ["-1", "1.5", "many"]) assert.throws(() => principalQuotasFromEnv({ HIVEMEM_MULTIMODAL_REFERENCES_PER_PRINCIPAL: raw }), /HIVEMEM_MULTIMODAL_REFERENCES_PER_PRINCIPAL/);
 });

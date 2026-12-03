@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
-import { AuthError, verifyBearerToken } from "../src/auth.js";
+import { AuthError, signToken, verifyBearerToken } from "../src/auth.js";
 import { createHiveMemServer } from "../src/server.js";
 
 const secret = "dummy-signing-secret-at-least-32-bytes";
@@ -20,6 +20,19 @@ describe("JWT validation boundaries", () => {
     for (const extra of [{ aud: [] }, { aud: 123 }, { aud: null }, { aud: ["hivemem-api", 123] }, { iat: "yesterday" }, { nbf: "tomorrow" }, { jti: "" }, { jti: 123 }]) {
       assert.throws(() => verifyBearerToken(`Bearer ${signed({ ...legacy, ...extra })}`, secret), AuthError, JSON.stringify(extra));
     }
+  });
+
+  it("issues no token without an issuer, an audience and a jti, while tokens that predate them still verify", () => {
+    const claims = { sub: "dummy-agent", role: "agent", exp: now + 3600 };
+    const issued = verifyBearerToken(`Bearer ${signToken(secret, claims)}`, secret).rawClaims;
+    assert.equal(issued.iss, "hivemem");
+    assert.equal(issued.aud, "hivemem-api");
+    assert.match(String(issued.jti), /^[0-9a-f-]{36}$/);
+    // A caller cannot blank a claim out of a token it asks to be signed.
+    for (const override of [{ iss: "" }, { iss: null }, { aud: "" }, { aud: [] }, { aud: null }, { jti: "" }, { jti: " " }, { jti: null }]) {
+      assert.throws(() => signToken(secret, { ...claims, ...override }), /issuer, an audience and a jti/, JSON.stringify(override));
+    }
+    assert.equal(verifyBearerToken(`Bearer ${signed(claims)}`, secret).agentId, claims.sub);
   });
 
   it("requires a valid issued-at claim when a maximum lifetime is configured", () => {

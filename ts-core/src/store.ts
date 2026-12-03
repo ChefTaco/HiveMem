@@ -1,4 +1,5 @@
 import { semanticConfig, SemanticIndex } from "./semantic-index.js";
+import { MULTIMODAL_REFERENCE_METADATA_MAX_BYTES, principalQuotasFromEnv, QuotaExceededError, type PrincipalQuotas } from './quotas.js';
 import { actorCredentialDigest, actorCredentialSchema, actorReceiptCipher, DEFAULT_RENEWAL_GRACE_SECONDS } from './actor-credentials.js';
 import { signToken } from './auth.js';
 import { allowedPrivateWebhookHost, deliverWebhook, WebhookDeliveryError, type WebhookRequest } from "./webhook-transport.js";
@@ -1195,7 +1196,10 @@ export class InMemoryHiveMemStore {
     return { ready, state, managed: this.workerManaged, enabled: this.workerEnabled, running: this.workerRunning, heartbeat: this.workerHeartbeat, last_success: this.workerLastSuccess, error: this.workerError, recovered_on_startup: this.recoveredOnStartup, pending_jobs: pending.length, oldest_pending_seconds: pending.length ? Math.max(...pending.map((job) => Math.max(0, (Date.now() - Date.parse(job.created_at)) / 1000))) : null };
   }
 
-  constructor(options: { snapshot?: HiveMemSnapshot; persistence?: HiveMemPersistence; webhookTransport?: (request: WebhookRequest) => Promise<number> } = {}) {
+  private readonly quotas: PrincipalQuotas;
+
+  constructor(options: { snapshot?: HiveMemSnapshot; persistence?: HiveMemPersistence; webhookTransport?: (request: WebhookRequest) => Promise<number>; quotas?: Partial<PrincipalQuotas> } = {}) {
+    this.quotas = { ...principalQuotasFromEnv(), ...options.quotas };
     this.webhookTransport = options.webhookTransport ?? deliverWebhook;
     this.persistence = options.persistence ?? null;
     if (options.snapshot) this.hydrate(options.snapshot);
@@ -2258,6 +2262,14 @@ export class InMemoryHiveMemStore {
     const raw = asJsonObject(body, "negotiation request");
     const workspaceId = optionalString(raw.workspace_id, "workspace_id") ?? "default";
     this.assertWorkspacePermission(principal, workspaceId, "write");
+    // Every request queues its own scan, so one principal may hold only so many open at once.
+    const limit = this.quotas.openNegotiationsPerPrincipal;
+    if (limit > 0) {
+      let open = 0;
+      for (const queued of this.queueJobs.values())
+        if (queued.owner_agent_id === principal.agentId && queued.task_type === "conflict_scan" && queued.work_unit_key.startsWith("negotiation:") && (queued.status === "pending" || queued.status === "in_progress")) open += 1;
+      if (open >= limit) throw new QuotaExceededError(`This account already has ${limit} negotiation jobs waiting; let them finish or cancel one`);
+    }
     const job = this.enqueueJob({
       task_type: "conflict_scan",
       work_unit_key: "negotiation:" + workspaceId + ":" + nowIso(),
@@ -2274,8 +2286,17 @@ export class InMemoryHiveMemStore {
     const raw = asJsonObject(body, "multimodal reference");
     const workspaceId = optionalString(raw.workspace_id, "workspace_id") ?? "default";
     this.assertWorkspacePermission(principal, workspaceId, "write");
+    const metadata = optionalJsonObject(raw.metadata, "metadata") ?? {};
+    if (Buffer.byteLength(JSON.stringify(metadata)) > MULTIMODAL_REFERENCE_METADATA_MAX_BYTES) throw new ValidationError(`metadata must serialize to at most ${MULTIMODAL_REFERENCE_METADATA_MAX_BYTES} bytes`);
+    // References are kept, so each principal may store only so many.
+    const limit = this.quotas.multimodalReferencesPerPrincipal;
+    if (limit > 0) {
+      let stored = 0;
+      for (const operation of this.operations.values()) if (operation.kind === "multimodal-reference" && operation.actor === principal.agentId) stored += 1;
+      if (stored >= limit) throw new QuotaExceededError(`This account already stores ${limit} multimodal references, the most one account may keep`);
+    }
     const id = randomUUID();
-    const reference = { reference_id: id, workspace_id: workspaceId, media_type: optionalString(raw.media_type, "media_type") ?? "application/octet-stream", status: "recorded", metadata: optionalJsonObject(raw.metadata, "metadata") ?? {} };
+    const reference = { reference_id: id, workspace_id: workspaceId, media_type: optionalString(raw.media_type, "media_type") ?? "application/octet-stream", status: "recorded", metadata };
     this.operations.set(id, { id, kind: "multimodal-reference", actor: principal.agentId, ...reference }); this.queuePersistence();
     return reference;
   }
