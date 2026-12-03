@@ -5,13 +5,17 @@
 ### Upgrade notes
 
 - `POST /v1/actor-credentials/{operationId}`: a caller that holds `admin:agents` without the
-  admin role can rotate, renew or disable only agents it enrolled through this API or agents
-  that are non-owner members of the workspace named in the request. Agents a fleet manager
-  enrolled before this release already satisfy that (their enrollment operation and their
-  workspace membership are on record), so nothing needs to be re-enrolled. An operator whose
-  identity changed since it enrolled an agent that is no longer a workspace member gets `403`;
-  an administrator can still act on that agent.
-
+  admin role can rotate, renew or disable only an agent it already ran a credential operation
+  for under the same identity: it enrolled the agent, or rotated or renewed it before this
+  release. Those operation records are kept for the life of the store, so agents a fleet
+  manager enrolled stay manageable and nothing needs to be re-enrolled. Workspace membership
+  no longer counts, and `renew` still needs the agent to be a member of the named workspace.
+  Two cases now answer `403` for a non-administrator: an agent that was registered another way
+  (for example `POST /v1/agents/register`) and only added to the operator's workspace, and an
+  agent enrolled under a different operator identity (a fleet manager moved from a static
+  token to an Oathweave service link, or to another local account, and has not rotated or
+  renewed the agent since). For those, an administrator runs the operation, or the operator's
+  credential is given `admin:all` for one rotation or renewal, which puts it on record.
 - `/dashboard/api/memory-options`, `/dashboard/api/command-palette` and
   `/dashboard/api/search/explain` now need `memories:read`, like the searches under `/v1`.
   A cookie token without that scope gets `403` there. No suite client calls these routes;
@@ -65,7 +69,8 @@
   are written to the audit trail and the audit export like their `/v1` counterparts.
 - Agent credential operations check the target, not only the workspace named in the request.
   Before, any `admin:agents` holder that administered one workspace could rotate or disable
-  every agent on the server. The administrator identity a Hive installation provisions can no
+  every agent on the server. Authority now rests on the operator's own earlier credential
+  operation for that agent, which it cannot grant itself, and not on workspace membership. The administrator identity a Hive installation provisions can no
   longer be rotated, renewed or disabled through this route by anyone, and `disable` no longer
   overwrites the agent's display name and description.
 

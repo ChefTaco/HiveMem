@@ -3181,9 +3181,10 @@ export class InMemoryHiveMemStore {
     if (existing && policy.action !== 'enroll') {
       // The installer-provisioned administrator is never rotated, renewed or disabled here.
       if (existing.metadata.hive_admin_account !== undefined) throw new ForbiddenError('The administrator identity is not managed through agent credential operations');
-      // admin:agents alone reaches only the agents this operator enrolled, or the ordinary
-      // members of the workspace it administers; administrators keep their full reach.
-      if (!isAdmin(principal) && !this.operatorManagesAgent(owner, policy.agent_id, policy.workspace_id)) throw new ForbiddenError('The agent was not enrolled by this operator and is not a member of the workspace');
+      // admin:agents alone reaches only agents this operator already ran a credential operation
+      // for. Workspace membership is no reason: a workspace admin can add any agent as a member.
+      // Administrators keep their full reach.
+      if (!isAdmin(principal) && !this.operatorHasCredentialRecord(owner, policy.agent_id)) throw new ForbiddenError('This operator has no credential operation on record for the agent; an administrator must act on it');
     }
     if ((policy.action === 'rotate' || renew) && existing && (existing as AgentInfo & { active?: boolean }).active === false) throw new ConflictError(`Disabled agents cannot ${policy.action}`);
     if (renew) {
@@ -3230,16 +3231,16 @@ export class InMemoryHiveMemStore {
   }
 
   /**
-   * Whether a credential operator may rotate, renew or disable an agent: it enrolled the agent
-   * (its enrollment operation is on record), or the agent is a non-owner member of the named
-   * workspace, which the caller has already been checked to administer.
+   * Whether this operator is on record as having run a credential operation for the agent: its
+   * enrollment, or a later rotate, renew or disable. Only a successful operation writes such a
+   * record, and a non-administrator needs an earlier one to run the next, so the chain starts at
+   * the operator's own enrollment of the agent (or at an operation it ran before this was
+   * checked). Nothing the operator can change elsewhere, such as workspace membership, counts.
+   * These records are kept for the life of the store; only queue receipts are ever pruned.
    */
-  private operatorManagesAgent(owner: string, agentId: string, workspaceId: string): boolean {
-    const workspace = this.workspaces.get(workspaceId);
-    if (workspace && !workspace.deleted_at && workspace.owner_agent_id !== agentId
-      && workspace.members.some(member => member.agent_id === agentId && member.role !== 'owner')) return true;
+  private operatorHasCredentialRecord(owner: string, agentId: string): boolean {
     for (const operation of this.operations.values())
-      if (operation.kind === 'actor-credential' && operation.action === 'enroll' && operation.agent_id === agentId && operation.owner === owner) return true;
+      if (operation.kind === 'actor-credential' && operation.agent_id === agentId && operation.owner === owner) return true;
     return false;
   }
 

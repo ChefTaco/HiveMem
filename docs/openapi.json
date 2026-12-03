@@ -6056,7 +6056,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Durable agent credential operation (enroll, rotate, renew, disable); explicit admin:agents, workspace authorization and scope subset required; rotate, renew and disable reach only agents the operator enrolled or non-owner members of the named workspace, never the provisioned administrator; renew sets a new deadline for an active workspace member without widening its scopes and keeps the previous credential for a bounded grace period; encrypted receipt replay expires after fifteen minutes"
+        "summary": "Durable agent credential operation (enroll, rotate, renew, disable); explicit admin:agents, workspace authorization and scope subset required; rotate, renew and disable reach only agents the operator already ran a credential operation for (its enrollment or an earlier rotation or renewal), never the provisioned administrator, and workspace membership alone gives no authority; renew sets a new deadline for an active workspace member without widening its scopes and keeps the previous credential for a bounded grace period; encrypted receipt replay expires after fifteen minutes"
       }
     },
     "/v1/actor-credentials/{operationId}/receipt": {
