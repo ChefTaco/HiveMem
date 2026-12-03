@@ -505,6 +505,22 @@ export interface AgentInfo {
   updated_at?: string;
   active?: boolean;
   memory_counts: Record<string, number>;
+  /**
+   * Administrators only: the operators of record for the agent's credential, as `assign`
+   * takes them.
+   */
+  credential_operators?: AgentCredentialOperator[];
+}
+
+/** One operator of record of an agent: who ran credential operations for it, or was assigned. */
+export interface AgentCredentialOperator {
+  /** `<issuer>:<local id>`, exactly as an assignment names it. */
+  operator: string;
+  /** The actions on record for this operator: enroll, rotate, renew, disable, assign. */
+  operations: string[];
+  /** The workspaces an administrator assigned this operator for. */
+  assigned_workspace_ids: string[];
+  last_recorded_at: string | null;
 }
 
 export interface AgentRegistered {

@@ -79,6 +79,11 @@ export const MemoryStatsSchema = z.object({
 export const MemoryAgentSchema = z.object({
   agent_id: z.string(), display_name: z.string(), description: nullableText, created_at: z.string(),
   updated_at: z.string().optional(), active: z.boolean().optional(), memory_counts: z.record(z.string(), z.number()),
+  // Administrators only: who is on record for the agent's credential, as `assign` takes them.
+  credential_operators: z.array(z.object({
+    operator: z.string(), operations: z.array(z.enum(["enroll", "rotate", "renew", "disable", "assign"])),
+    assigned_workspace_ids: z.array(z.string()), last_recorded_at: nullableText,
+  })).optional(),
 });
 const status = z.enum(["pending", "in_progress", "completed", "failed", "dead_letter", "cancelled"]);
 export const MemoryQueueJobSummarySchema = z.object({

@@ -1,6 +1,6 @@
 // Public API baseline extracted from Hive; complete schema coverage remains pending.
 import { z } from "zod";
-import { actorCredentialSchema } from "./actor-credentials.js";
+import { actorCredentialAssignSchema, actorCredentialOperatorSchema, actorCredentialSchema } from "./actor-credentials.js";
 import { memoryBrowserSchemas } from "./browser-memory-contracts.js";
 import { memoryTypes } from "./validation.js";
 import { HiveAuditPageSchema, HiveAuditRecordSchema } from "./audit-export.js";
@@ -200,6 +200,14 @@ const browserSchemas = {
     token: z.string().optional(),
     previous_credential_valid_until: z.string().nullable().optional(),
   }),
+  ActorCredentialAssignRequest: actorCredentialAssignSchema,
+  ActorCredentialAssignResult: z.object({
+    ok: z.boolean(),
+    agent_id: z.string(),
+    operation_id: z.string(),
+    operator: actorCredentialOperatorSchema,
+    workspace_id: z.string(),
+  }),
   Session: SessionSchema,
   SessionCreate: SessionCreateSchema,
   SessionUpdate: SessionUpdateSchema,
@@ -323,13 +331,39 @@ export function buildHiveMemOpenApiSpec(): Record<string, unknown> {
         ],
         post: {
           ...browserOperation(
-            "Durable agent credential operation (enroll, rotate, renew, disable); explicit admin:agents, workspace authorization and scope subset required; enroll refuses an ID already in use as an identity (a linked account or service, the caller, a workspace owner); rotate, renew and disable reach only agents the operator already ran a credential operation for (its enrollment or an earlier rotation or renewal), never the provisioned administrator, and workspace membership alone gives no authority; renew sets a new deadline for an active workspace member without widening its scopes and keeps the previous credential for a bounded grace period; encrypted receipt replay expires after fifteen minutes",
+            "Durable agent credential operation (enroll, rotate, renew, disable); explicit admin:agents, workspace authorization and scope subset required; enroll refuses an ID already in use as an identity (a linked account or service, the caller, a workspace owner); rotate, renew and disable reach only agents the operator already ran a credential operation for (its enrollment or an earlier rotation or renewal), never the provisioned administrator, and workspace membership alone gives no authority; renew sets a new deadline for an active workspace member without widening its scopes and keeps the previous credential for a bounded grace period; encrypted receipt replay expires after fifteen minutes; assign (administrators only) names an operator of record for an existing, active agent that has a credential issued through this route, so that this operator may renew it in the named workspace (in the default workspace without a record: renewal only), issues no credential, changes no permission, scope or deadline, and replays its result for as long as the record exists",
             "ActorCredentialResult",
             "ActorCredentialRequest",
           ),
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  oneOf: [
+                    { $ref: "#/components/schemas/ActorCredentialRequest" },
+                    { $ref: "#/components/schemas/ActorCredentialAssignRequest" },
+                  ],
+                },
+              },
+            },
+          },
           responses: {
             ...browserOperation("Credential operation", "ActorCredentialResult")
               .responses,
+            "200": {
+              description: "Success: the credential operation, or the assignment for action assign",
+              content: {
+                "application/json": {
+                  schema: {
+                    oneOf: [
+                      { $ref: "#/components/schemas/ActorCredentialResult" },
+                      { $ref: "#/components/schemas/ActorCredentialAssignResult" },
+                    ],
+                  },
+                },
+              },
+            },
             "410": {
               description:
                 "Receipt acknowledged or expired; reconcile the original outcome",
@@ -613,6 +647,20 @@ export function buildHiveMemOpenApiSpec(): Record<string, unknown> {
       "/v1/agents": {
         get: browserArrayOperation("List agents", "MemoryAgent"),
         post: operation("Register agent"),
+      },
+      "/v1/agents/{agentId}": {
+        parameters: [
+          {
+            name: "agentId",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        get: browserOperation(
+          "Get one agent, with the same fields as the list; an administrator gets credential_operators there and here, the operators of record for the agent's credential as assign takes them",
+          "MemoryAgent",
+        ),
       },
       "/v1/workspaces": {
         get: {

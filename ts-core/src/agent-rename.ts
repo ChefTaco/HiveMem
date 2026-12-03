@@ -133,7 +133,8 @@ function owns(snapshot: HiveMemSnapshot, id: string): AgentRenameCounts {
 function ownedOperation(operation: JsonObject, id: string): boolean {
   if (typeof operation.kind !== "string") return false;
   if (OWNED_OPERATION_KINDS.has(operation.kind)) return operation.actor === id;
-  if (operation.kind === "actor-credential") return operation.agent_id === id || (typeof operation.owner === "string" && operation.owner.endsWith(":" + id));
+  // An assignment also names its operator (`<issuer>:<local id>`), which follows a renamed operator.
+  if (operation.kind === "actor-credential") return operation.agent_id === id || (typeof operation.owner === "string" && operation.owner.endsWith(":" + id)) || (typeof operation.operator === "string" && operation.operator.endsWith(":" + id));
   return false;
 }
 
@@ -276,7 +277,8 @@ export function applyAgentRename(snapshot: HiveMemSnapshot, from: string, to: st
     if (ownedOperation(operation, from)) {
       did = true;
       if (operation.kind === "actor-credential") {
-        next = { ...next, ...(operation.agent_id === from ? { agent_id: to } : {}), ...(typeof operation.owner === "string" && operation.owner.endsWith(":" + from) ? { owner: operation.owner.slice(0, -from.length) + to } : {}) };
+        next = { ...next, ...(operation.agent_id === from ? { agent_id: to } : {}), ...(typeof operation.owner === "string" && operation.owner.endsWith(":" + from) ? { owner: operation.owner.slice(0, -from.length) + to } : {}),
+          ...(typeof operation.operator === "string" && operation.operator.endsWith(":" + from) ? { operator: operation.operator.slice(0, -from.length) + to } : {}) };
       } else {
         next = { ...next, actor: to };
       }

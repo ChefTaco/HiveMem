@@ -163,7 +163,11 @@ returns the existing workspace when it already exists); the creator owns it and 
 workspace admin right enrollment needs. `admin:agents` reaches the durable actor-credential API
 (`POST /v1/actor-credentials/{operationId}`) to enroll agents in a workspace it administers, and
 to rotate, renew and disable the agents it enrolled (or already ran a credential operation for)
-under this same linked identity. The local IDs named in the account and service links are
+under this same linked identity. An agent that was enrolled under another identity is handed
+to the link by an administrator's `assign` (see
+[CONSOLE_API.md](CONSOLE_API.md#handing-an-agents-renewal-to-another-operator)); the link's
+operator string is `<issuer>:<localId>`, as `GET /v1/auth/me` returns it in
+`credential_operator`. The local IDs named in the account and service links are
 identities, not agents: enrolling one as an agent is refused. Agent credentials last at most 720 hours, so a product that keeps agents
 running renews each one before its deadline (see [CONSOLE_API.md](CONSOLE_API.md)). It can grant an agent only scopes it holds itself, and never an `admin:` scope.
 Leave out `admin:agents` in the link and an Oathweave grant of it has no effect. The link does

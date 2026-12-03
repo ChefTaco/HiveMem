@@ -1,5 +1,49 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `assign`, a fifth action of `POST /v1/actor-credentials/{operationId}`, for HiveMem
+  administrators only: it names an operator of record for an existing agent, so that this
+  operator (for example a fleet manager's linked service identity) can renew the agent's
+  credential from then on. The body is `{"action":"assign","agent_id":"...","operator":
+  "<issuer>:<local id>","workspace_id":"..."}`. It issues no credential and changes no
+  permission, scope, deadline or generation; it is recorded, replays by its operation ID like
+  the other actions, and appears in `/v1/admin/audit` (`actor-credential.assign`) and in the
+  audit export (`actor_credential.assign`, with `operator` in `details`). It is refused for a
+  caller without the admin role or `admin:all`, for a missing or disabled agent, for the
+  administrator identity a Hive installation provisions, and for an agent that has no
+  credential issued through this route (a renewal would have no bound). `GET /v1/capabilities`
+  reports `actor_credential_assignment: assign-v1`.
+- The assigned operator may renew the agent in the `default` workspace while that workspace has
+  no record, when the assignment names `default`. Until now every credential operation there
+  needed the admin role. The renewal keeps its bounds: it never adds a permission to what the
+  agent's last credential held, and the operator must hold the scopes itself. `enroll`,
+  `rotate` and `disable` in a `default` workspace without a record still need the admin role.
+- `GET /v1/agents/{agent_id}` and `GET /v1/agents` answer an administrator with
+  `credential_operators`: the operators of record for the agent's credential (who enrolled,
+  rotated, renewed or disabled it, and who was assigned, with the workspaces assigned), as
+  the exact strings `assign` takes. `GET /v1/auth/me` returns `credential_operator`, the
+  caller's own operator string.
+
+### Upgrade notes
+
+- Nothing changes until an administrator assigns an operator. The four existing actions keep
+  their request format, their operation IDs and their receipts; no migration, no new setting.
+- An assignment makes the named operator an operator of record for the agent, like the
+  operator that enrolled it. In a workspace that has a record and that the operator
+  administers, it can therefore also rotate and disable the agent, as before for any operator
+  of record. Assign only operators you would let manage the agent's credential.
+- An operator string is matched exactly and includes the issuer of the operator's credential
+  (`native` for a HiveMem token without an issuer). An operator that changes how it signs in,
+  for example from a static token to an Oathweave service link, is a different operator and
+  needs its own assignment. There is no route to withdraw an assignment yet; disable or rotate
+  the agent as an administrator to contain it.
+- Downgrade: an older server ignores assignment records (they stay in the store) and refuses
+  `assign` as an invalid request, so the assigned operator's renewals in the `default`
+  workspace answer `403` again.
+
 ## [1.14.0] - 2026-12-03
 
 ### Upgrade notes
