@@ -54,6 +54,13 @@
   may serialize to at most 16384 bytes (`422` beyond). References already stored stay; an
   account already over the limit cannot add more until the limit is raised.
 
+- The server builds on `@hivemagnus/hive-common` 0.12.1 (was 0.7.0). Besides the key set
+  limit under Security, two things can be noticed: `details` in the audit export
+  (`GET /v1/audit/export`) masks more, because a `name=value` or `name: value` pair whose
+  name ends in a secret word (`node_token=...`) now shows `[REDACTED]` in a string value, and
+  an Oathweave token whose `act` (delegation) claim is malformed is refused with `401`, which
+  Oathweave never issues. No setting, route or stored data changes.
+
 ### Security
 
 - `POST /v1/memories/multimodal` and `POST /v1/memories/negotiations` are bounded per
@@ -84,6 +91,12 @@
   it. The administrator identity a Hive installation provisions can no
   longer be rotated, renewed or disabled through this route by anyone, and `disable` no longer
   overwrites the agent's display name and description.
+- The Oathweave key set (`OATHWEAVE_JWKS_URL`) is read with a size limit. The checks of
+  Oathweave user and service tokens read the endpoint's answer whatever its size, so the
+  identity endpoint, or whatever answered in its place, could exhaust the server's memory.
+  With `@hivemagnus/hive-common` 0.12.1 at most 256 KiB is read and the answer must be a key
+  set; a larger or malformed answer counts as keys unavailable and the token is refused with
+  `401`, as when the endpoint is down. Nothing to configure.
 
 ## [1.13.1] - 2026-12-02
 
