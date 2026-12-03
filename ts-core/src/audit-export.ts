@@ -104,7 +104,9 @@ function decodeSegment(value: string): string {
 }
 
 /** `<resource>.<verb>` for a successful API mutation, from its method and path (never its body). */
-function mutationAction(method: string, path: string): Mapped {
+function mutationAction(method: string, recordedPath: string): Mapped {
+  // A compatibility route is named after the /v1 route it stands for.
+  const path = recordedPath.replace(/^\/dashboard\/api(?=\/|$)/, "/v1");
   const named = NAMED_ROUTES[path];
   if (named) return { action: named, target: { type: named.split(".")[0] } };
   const parts = path.replace(/^\/v1\/?/, "").split("/").filter(Boolean);

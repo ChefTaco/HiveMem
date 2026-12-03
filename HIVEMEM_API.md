@@ -71,6 +71,13 @@ Returns the current bearer-token principal:
 
 `POST /dashboard/login` validates an agent or admin JWT sent as `{"token": "..."}` and stores it in the `HttpOnly; Secure; SameSite=Strict` cookie used by the `/dashboard/api/*` compatibility routes. There is no dashboard page behind it.
 
+Each compatibility route needs the scope of the `/v1` route it stands for.
+`/dashboard/api/memory-options`, `/dashboard/api/command-palette` and
+`/dashboard/api/search/explain`, which have no `/v1` route of the same path, need
+`memories:read`. A successful change made through a compatibility route is recorded in the
+audit trail (`/v1/admin/audit`, `/v1/audit/export`) under the same action as the `/v1` route,
+with the path that was called.
+
 ### Token Lifecycle
 
 Agent registration and token issuance also accept optional `expires_at` (a future timestamp) as an absolute upper bound. It can shorten `expires_hours`, including below one hour, and never extends it. Expired/invalid deadlines and workspace claims return 422 before credential rotation mutates token generations.

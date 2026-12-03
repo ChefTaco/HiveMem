@@ -12,8 +12,18 @@
   identity changed since it enrolled an agent that is no longer a workspace member gets `403`;
   an administrator can still act on that agent.
 
+- `/dashboard/api/memory-options`, `/dashboard/api/command-palette` and
+  `/dashboard/api/search/explain` now need `memories:read`, like the searches under `/v1`.
+  A cookie token without that scope gets `403` there. No suite client calls these routes;
+  HiveXUI uses `/v1`.
+
 ### Security
 
+- The `/dashboard/api/*` compatibility routes no longer skip permission checks or the audit
+  trail. A route with no `/v1` route of the same path was served to any valid token, so a
+  token without `memories:read` could search through `/dashboard/api/search/explain`; each
+  now needs a scope and a route none covers is refused. Changes made through these routes
+  are written to the audit trail and the audit export like their `/v1` counterparts.
 - Agent credential operations check the target, not only the workspace named in the request.
   Before, any `admin:agents` holder that administered one workspace could rotate or disable
   every agent on the server. The administrator identity a Hive installation provisions can no
