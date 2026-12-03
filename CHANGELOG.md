@@ -1,8 +1,11 @@
 # Changelog
 
-## [Unreleased]
+## [1.14.0] - 2026-12-03
 
 ### Upgrade notes
+
+- Migrations: none. The storage format is unchanged (`managed-format-1` is still the latest),
+  so a Hive suite upgrade does not need `--allow-migrations` for HiveMem.
 
 - `POST /v1/actor-credentials/{operationId}`: a caller that holds `admin:agents` without the
   admin role can rotate, renew or disable only an agent it already ran a credential operation
