@@ -53,6 +53,12 @@ it does not create another account or rotate its generation. Credentials retain
 their original absolute deadline across rotation. Rotation/disable invalidates
 older credential generations and recovery receipts at once.
 
+Rotate, renew and disable reach only an agent the operator manages: one it enrolled
+through this API, or a member of the named workspace that is not its owner. A HiveMem
+administrator (`admin:all` or the admin role) may act on any agent. The administrator
+identity a Hive installation provisions is never a target, for any caller. `disable`
+keeps the agent's display name and description; the values in the request are ignored.
+
 `renew` is the one action that sets a new deadline, again at most 720 hours ahead.
 It applies only to an existing, active agent and never adds a permission: the
 requested scopes must be held by the agent's workspace membership (when the

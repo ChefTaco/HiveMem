@@ -3135,6 +3135,13 @@ export class InMemoryHiveMemStore {
     const existing = this.agents.get(policy.agent_id);
     if (policy.action === 'enroll' && existing) throw new ConflictError('Agent already exists; preserve its identity and use reviewed rotation');
     if (policy.action !== 'enroll' && !existing) throw new NotFoundError('Agent does not exist');
+    if (existing && policy.action !== 'enroll') {
+      // The installer-provisioned administrator is never rotated, renewed or disabled here.
+      if (existing.metadata.hive_admin_account !== undefined) throw new ForbiddenError('The administrator identity is not managed through agent credential operations');
+      // admin:agents alone reaches only the agents this operator enrolled, or the ordinary
+      // members of the workspace it administers; administrators keep their full reach.
+      if (!isAdmin(principal) && !this.operatorManagesAgent(owner, policy.agent_id, policy.workspace_id)) throw new ForbiddenError('The agent was not enrolled by this operator and is not a member of the workspace');
+    }
     if ((policy.action === 'rotate' || renew) && existing && (existing as AgentInfo & { active?: boolean }).active === false) throw new ConflictError(`Disabled agents cannot ${policy.action}`);
     if (renew) {
       // A renewal extends what the agent already holds; it never adds a permission. Both the
@@ -3163,8 +3170,10 @@ export class InMemoryHiveMemStore {
     if (grace) metadata.token_generation_grace = grace; else delete metadata.token_generation_grace;
     this.agents.set(policy.agent_id, {
       ...(existing ?? { agent_id: policy.agent_id, created_at: nowIso(), memory_counts: {} }),
-      display_name: policy.display_name, description: policy.description,
-      ...(policy.action === 'disable' ? { active: false } : {}),
+      // Disabling contains an agent; it keeps the name and description the agent had.
+      ...(existing && policy.action === 'disable'
+        ? { display_name: existing.display_name, description: existing.description, active: false }
+        : { display_name: policy.display_name, description: policy.description }),
       metadata,
     });
     const workspace = this.workspaces.get(policy.workspace_id);
@@ -3175,6 +3184,20 @@ export class InMemoryHiveMemStore {
       token_generation: generation, ...(policy.action === 'disable' ? {} : { expires_at: new Date(deadline).toISOString() }),
       ...(renew ? { previous_credential_valid_until: String(result.previous_credential_valid_until) } : {}) });
     return result;
+  }
+
+  /**
+   * Whether a credential operator may rotate, renew or disable an agent: it enrolled the agent
+   * (its enrollment operation is on record), or the agent is a non-owner member of the named
+   * workspace, which the caller has already been checked to administer.
+   */
+  private operatorManagesAgent(owner: string, agentId: string, workspaceId: string): boolean {
+    const workspace = this.workspaces.get(workspaceId);
+    if (workspace && !workspace.deleted_at && workspace.owner_agent_id !== agentId
+      && workspace.members.some(member => member.agent_id === agentId && member.role !== 'owner')) return true;
+    for (const operation of this.operations.values())
+      if (operation.kind === 'actor-credential' && operation.action === 'enroll' && operation.agent_id === agentId && operation.owner === owner) return true;
+    return false;
   }
 
   acknowledgeActorCredentials(principal: AuthPrincipal, operationId: string): void {

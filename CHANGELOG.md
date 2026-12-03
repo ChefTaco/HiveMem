@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased]
+
+### Upgrade notes
+
+- `POST /v1/actor-credentials/{operationId}`: a caller that holds `admin:agents` without the
+  admin role can rotate, renew or disable only agents it enrolled through this API or agents
+  that are non-owner members of the workspace named in the request. Agents a fleet manager
+  enrolled before this release already satisfy that (their enrollment operation and their
+  workspace membership are on record), so nothing needs to be re-enrolled. An operator whose
+  identity changed since it enrolled an agent that is no longer a workspace member gets `403`;
+  an administrator can still act on that agent.
+
+### Security
+
+- Agent credential operations check the target, not only the workspace named in the request.
+  Before, any `admin:agents` holder that administered one workspace could rotate or disable
+  every agent on the server. The administrator identity a Hive installation provisions can no
+  longer be rotated, renewed or disabled through this route by anyone, and `disable` no longer
+  overwrites the agent's display name and description.
+
 ## [1.13.1] - 2026-12-02
 
 ### Security
