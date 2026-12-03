@@ -3177,6 +3177,10 @@ export class InMemoryHiveMemStore {
     if (policy.action !== 'disable' && !isAdmin(principal) && !principal.scopes.includes('admin:all') && policy.scopes.some(scope => !principal.scopes.includes(scope))) throw new ForbiddenError('Cannot grant Memory permissions the operator does not hold');
     const existing = this.agents.get(policy.agent_id);
     if (policy.action === 'enroll' && existing) throw new ConflictError('Agent already exists; preserve its identity and use reviewed rotation');
+    // Enrollment creates the agent record and with it the authority to rotate and disable the ID
+    // later. An ID already in use as an identity must not be taken that way just because it has
+    // no agent record yet. (A retry of a recorded enrollment was answered above.)
+    if (policy.action === 'enroll' && this.identityInUse(principal, policy.agent_id)) throw new ForbiddenError('This ID already belongs to an identity (a linked account or service, the caller, or a workspace owner) and cannot be enrolled as an agent');
     if (policy.action !== 'enroll' && !existing) throw new NotFoundError('Agent does not exist');
     if (existing && policy.action !== 'enroll') {
       // The installer-provisioned administrator is never rotated, renewed or disabled here.
@@ -3228,6 +3232,23 @@ export class InMemoryHiveMemStore {
       token_generation: generation, ...(policy.action === 'disable' ? {} : { expires_at: new Date(deadline).toISOString() }),
       ...(renew ? { previous_credential_valid_until: String(result.previous_credential_valid_until) } : {}) });
     return result;
+  }
+
+  /** IDs the server knows as identities without an agent record: linked accounts and services. */
+  private readonly reservedIdentityIds = new Set<string>();
+
+  /** The server names the local IDs of its configured account and service links; they are never enrolled as agents. */
+  reserveIdentityIds(ids: Iterable<string>): void {
+    for (const id of ids) this.reservedIdentityIds.add(id);
+  }
+
+  /** Whether `agentId` is in use as an identity although it may have no agent record. */
+  private identityInUse(principal: AuthPrincipal, agentId: string): boolean {
+    if (agentId === principal.agentId || this.reservedIdentityIds.has(agentId)) return true;
+    // Archived workspaces count too: their owner can restore them.
+    for (const workspace of this.workspaces.values())
+      if (workspace.owner_agent_id === agentId || workspace.members.some(member => member.agent_id === agentId && member.role === 'owner')) return true;
+    return false;
   }
 
   /**

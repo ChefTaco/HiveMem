@@ -323,7 +323,7 @@ export function buildHiveMemOpenApiSpec(): Record<string, unknown> {
         ],
         post: {
           ...browserOperation(
-            "Durable agent credential operation (enroll, rotate, renew, disable); explicit admin:agents, workspace authorization and scope subset required; rotate, renew and disable reach only agents the operator already ran a credential operation for (its enrollment or an earlier rotation or renewal), never the provisioned administrator, and workspace membership alone gives no authority; renew sets a new deadline for an active workspace member without widening its scopes and keeps the previous credential for a bounded grace period; encrypted receipt replay expires after fifteen minutes",
+            "Durable agent credential operation (enroll, rotate, renew, disable); explicit admin:agents, workspace authorization and scope subset required; enroll refuses an ID already in use as an identity (a linked account or service, the caller, a workspace owner); rotate, renew and disable reach only agents the operator already ran a credential operation for (its enrollment or an earlier rotation or renewal), never the provisioned administrator, and workspace membership alone gives no authority; renew sets a new deadline for an active workspace member without widening its scopes and keeps the previous credential for a bounded grace period; encrypted receipt replay expires after fifteen minutes",
             "ActorCredentialResult",
             "ActorCredentialRequest",
           ),

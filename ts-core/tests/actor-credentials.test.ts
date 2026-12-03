@@ -223,3 +223,49 @@ test('the provisioned administrator is never rotated or disabled through credent
   assert.equal(disabled?.description, '');
   assert.equal((disabled as { active?: boolean } | undefined)?.active, false);
 });
+test('an ID already in use as an identity is never enrolled as an agent', async () => {
+  const store = fixtureStore(), policy = body();
+  const operator: AuthPrincipal = { agentId: 'fixture-operator', scopes: ['*'], rawClaims: { role: 'admin' } };
+  // None of these has an agent record: the workspace owner, a member with the owner role, the
+  // caller itself, and the local IDs of a linked service and a linked account.
+  store.upsertWorkspaceMember(operator, 'default', 'fixture-co-owner', { role: 'owner' });
+  const server = createServer(createHiveMemHandler({ store, jwtSecret: secret,
+    oathweaveServiceLinks: [{ issuer: 'https://identity.example.com', clientId: 'fixture-audit', localId: 'fixture-audit-service', scopes: ['audit:read'] }],
+    oathweaveAccountLinks: [{ issuer: 'https://identity.example.com', subject: 'synthetic-person-id', localId: 'fixture-linked-person' }],
+    verifyOathweave: async () => { throw new Error('not used'); }, verifyOathweaveService: async () => { throw new Error('not used'); } })).listen(0, '127.0.0.1');
+  await once(server, 'listening'); const address = server.address(); assert(address && typeof address === 'object');
+  const token = signToken(secret, { sub: owner.agentId, role: 'agent', scope: owner.scopes.join(' '), exp: Math.floor(Date.now() / 1000) + 300 });
+  const taken = ['fixture-operator', 'fixture-co-owner', owner.agentId, 'fixture-audit-service', 'fixture-linked-person'];
+  try {
+    assert.equal(store.snapshot().agents.filter(agent => taken.includes(agent.agent_id)).length, 0);
+    for (const [index, agentId] of taken.entries()) {
+      const response: Response = await fetch(`http://127.0.0.1:${address.port}/v1/actor-credentials/` + String(index).repeat(64), { method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...policy, agent_id: agentId }) });
+      assert.equal(response.status, 403, agentId);
+      assert.match(JSON.stringify(await response.json()), /already belongs to an identity/);
+      // An administrator cannot take the ID that way either (the HTTP caller's own ID is the caller's case).
+      if (agentId !== owner.agentId) assert.throws(() => store.actorCredentials(operator, 'f'.repeat(64), { ...policy, agent_id: agentId }, secret), /already belongs to an identity/);
+    }
+  } finally { server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+  // No record, and so no later authority to rotate or disable it, was created.
+  assert.equal(store.snapshot().agents.filter(agent => taken.includes(agent.agent_id) && agent.agent_id !== owner.agentId).length, 0);
+  assert.equal((store.snapshot().operations ?? []).filter(operation => operation.kind === 'actor-credential').length, 0);
+  for (const agentId of ['fixture-operator', 'fixture-co-owner']) assert.throws(() => store.actorCredentials(owner, 'e'.repeat(64), { ...policy, action: 'disable', agent_id: agentId }, secret), /does not exist/);
+});
+test('a fleet manager still enrolls its own agent IDs, and a retried enrollment replays', () => {
+  const store = new InMemoryHiveMemStore();
+  const fleet: AuthPrincipal = { agentId: 'fixture-fleet', scopes: ['admin:agents', 'workspaces:write', 'memories:read', 'memories:write', 'sessions:read', 'sessions:write'], rawClaims: { role: 'service', iss: 'https://identity.example.com' } };
+  // As the server does for a linked service: its local ID is reserved, and it owns the agents' workspace.
+  store.reserveIdentityIds([fleet.agentId]);
+  store.createWorkspace(fleet, { workspace_id: 'ardent-agents', title: 'Ardent agents' });
+  const policy = { ...body(), agent_id: 'ardent-research-1a2b3c4d', display_name: 'Ardent research on fixture-node', workspace_id: 'ardent-agents', scopes: ['memories:read', 'memories:write', 'sessions:read', 'sessions:write'] };
+  const first = store.actorCredentials(fleet, 'a'.repeat(64), policy, secret);
+  assert.equal(typeof first.token, 'string');
+  assert.deepEqual(store.actorCredentials(fleet, 'a'.repeat(64), policy, secret), first);
+  // The replay is answered from the record even if the ID has since become an identity in use.
+  store.reserveIdentityIds([policy.agent_id]);
+  assert.deepEqual(store.actorCredentials(fleet, 'a'.repeat(64), policy, secret), first);
+  assert.equal(typeof store.actorCredentials(fleet, 'b'.repeat(64), { ...policy, action: 'renew', expires_at: new Date(Date.now() + 600 * 3600_000).toISOString() }, secret).token, 'string');
+  assert.equal(typeof store.actorCredentials(fleet, 'c'.repeat(64), { ...policy, action: 'rotate' }, secret).token, 'string');
+  assert.throws(() => store.actorCredentials(fleet, 'd'.repeat(64), { ...policy, agent_id: fleet.agentId }, secret), /already belongs to an identity/);
+});

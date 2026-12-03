@@ -63,6 +63,14 @@ own identity. The administrator identity a Hive installation provisions is never
 target, for any caller. `disable` keeps the agent's display name and description; the
 values in the request are ignored.
 
+`enroll` creates the agent, and with it the authority to rotate and disable that ID
+later, so it refuses an ID that is already an identity even when no agent record
+exists for it yet (`403`): the local ID of a configured account or service link
+(`HIVEMEM_OATHWEAVE_IDENTITIES_JSON`, `HIVEMEM_OATHWEAVE_SERVICES_JSON`), the caller's
+own ID, and the owner (or a member with the owner role) of any workspace. An ID that
+already has an agent record still answers `409`. A retry of a recorded enrollment is
+answered from its receipt as before.
+
 `renew` is the one action that sets a new deadline, again at most 720 hours ahead.
 It applies only to an existing, active agent and never adds a permission: the
 requested scopes must be held by the agent's workspace membership (when the

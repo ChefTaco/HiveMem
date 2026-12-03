@@ -541,6 +541,8 @@ export function createHiveMemHandler(options: HiveMemServerOptions = {}): HiveMe
   const maxBodyBytes = options.maxBodyBytes ?? Number.parseInt(process.env.HIVEMEM_MAX_BODY_BYTES ?? "1048576", 10);
   if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1024) throw new Error("HIVEMEM_MAX_BODY_BYTES must be an integer of at least 1024");
   const store = options.store ?? new InMemoryHiveMemStore();
+  // Linked accounts and services act under these local IDs; none may be enrolled as an agent.
+  store.reserveIdentityIds([...accountLinks, ...serviceLinks].map((link) => link.localId));
   const idempotency = new IdempotencyCache(options.idempotency);
   const searchLimiter = new PrincipalRateLimiter(options.searchRateLimitPerMinute ?? searchRateLimitFromEnv(process.env.HIVEMEM_SEARCH_RATE_LIMIT_PER_MINUTE));
   const revocations = new TokenRevocationStore(options.revocationFilePath ?? process.env.HIVEMEM_REVOCATION_FILE);

@@ -16,6 +16,11 @@
   token to an Oathweave service link, or to another local account, and has not rotated or
   renewed the agent since). For those, an administrator runs the operation, or the operator's
   credential is given `admin:all` for one rotation or renewal, which puts it on record.
+- `enroll` on `POST /v1/actor-credentials/{operationId}` answers `403` for an ID that is
+  already an identity without an agent record: the local ID of a configured account or
+  service link, the caller's own ID, and the owner (or an owner-role member) of any workspace.
+  Agent IDs a fleet manager generates for its agents are unaffected, and a retried enrollment
+  still replays its receipt.
 - `/dashboard/api/memory-options`, `/dashboard/api/command-palette` and
   `/dashboard/api/search/explain` now need `memories:read`, like the searches under `/v1`.
   A cookie token without that scope gets `403` there. No suite client calls these routes;
@@ -70,7 +75,10 @@
 - Agent credential operations check the target, not only the workspace named in the request.
   Before, any `admin:agents` holder that administered one workspace could rotate or disable
   every agent on the server. Authority now rests on the operator's own earlier credential
-  operation for that agent, which it cannot grant itself, and not on workspace membership. The administrator identity a Hive installation provisions can no
+  operation for that agent, which it cannot grant itself, and not on workspace membership.
+  Enrollment can no longer be used to take over an ID that is in use as an identity but has
+  no agent record (a linked service or account, a workspace owner) and then rotate or disable
+  it. The administrator identity a Hive installation provisions can no
   longer be rotated, renewed or disabled through this route by anyone, and `disable` no longer
   overwrites the agent's display name and description.
 
