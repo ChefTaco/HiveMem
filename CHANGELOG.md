@@ -1,6 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## [1.15.1] - 2026-12-04
+
+A fix to the `rename-agent` command: merging into an agent that already exists keeps that
+agent's record and credentials. The command also gains `--move-workspace`. No migration, no
+configuration change and no API change; a running server behaves as 1.15.0.
 
 ### Fixed
 
@@ -29,6 +33,8 @@
 
 ### Upgrade notes
 
+- Migrations: none. The storage format is unchanged (`managed-format-1` is still the latest),
+  so a Hive suite upgrade does not need `--allow-migrations` for HiveMem.
 - Nothing changes for a running server: no migration, no setting, no API change. Only the
   `rename-agent` command behaves differently, and only when `--to` already has an agent
   record. Renaming to an ID without a record moves the record and its credential state as
