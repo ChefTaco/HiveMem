@@ -143,6 +143,12 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+function oldestQueuedAge(jobs: readonly QueueJobRecord[], minimum = -Infinity): number | null {
+  if (!jobs.length) return null;
+  const now = Date.now();
+  return jobs.reduce((oldest, job) => Math.max(oldest, (now - Date.parse(job.created_at)) / 1000), minimum);
+}
+
 function collectionFor(memory: MemoryRecord): string {
   return `${memory.scope}_${memory.type}`;
 }
@@ -1203,7 +1209,7 @@ export class InMemoryHiveMemStore {
     const stale = this.workerManaged && this.workerEnabled && (!this.workerHeartbeat || Date.now() - Date.parse(this.workerHeartbeat) > 60_000);
     const ready = !this.workerManaged || !this.workerEnabled || (!stale && !this.workerError);
     const state = !this.workerManaged ? "manual" : !this.workerEnabled ? "disabled" : stale ? "stale" : this.workerError ? "degraded" : this.workerRunning ? "running" : this.workerLastSuccess ? "idle" : "starting";
-    return { ready, state, managed: this.workerManaged, enabled: this.workerEnabled, running: this.workerRunning, heartbeat: this.workerHeartbeat, last_success: this.workerLastSuccess, error: this.workerError, recovered_on_startup: this.recoveredOnStartup, pending_jobs: pending.length, oldest_pending_seconds: pending.length ? Math.max(...pending.map((job) => Math.max(0, (Date.now() - Date.parse(job.created_at)) / 1000))) : null };
+    return { ready, state, managed: this.workerManaged, enabled: this.workerEnabled, running: this.workerRunning, heartbeat: this.workerHeartbeat, last_success: this.workerLastSuccess, error: this.workerError, recovered_on_startup: this.recoveredOnStartup, pending_jobs: pending.length, oldest_pending_seconds: oldestQueuedAge(pending, 0) };
   }
 
   private readonly quotas: PrincipalQuotas;
@@ -2320,10 +2326,9 @@ export class InMemoryHiveMemStore {
   consolidationStatus(principal: AuthPrincipal, params: URLSearchParams): Record<string, unknown> {
     const workspaceId = params.get("workspace_id") ?? "default";
     this.assertWorkspacePermission(principal, workspaceId, "read");
-    const jobs = [...this.queueJobs.values()].filter((job) => job.workspace_id === workspaceId && job.task_type === "consolidation" && (isAdmin(principal) || job.owner_agent_id === principal.agentId));
-    const pending = jobs.filter((job) => job.status === "pending");
+    const pending = [...this.queueJobs.values()].filter((job) => job.status === "pending" && job.workspace_id === workspaceId && job.task_type === "consolidation" && (isAdmin(principal) || job.owner_agent_id === principal.agentId));
     const lastRun = [...this.operations.values()].filter((run) => run.kind === "consolidation-run" && run.workspace_id === workspaceId && (isAdmin(principal) || run.actor === principal.agentId)).sort((a, b) => String(b.finished_at).localeCompare(String(a.finished_at)))[0] ?? null;
-    return { workspace_id: workspaceId, enabled: this.workerEnabled, pending_jobs: pending.length, oldest_pending_seconds: pending.length ? Math.max(...pending.map((job) => (Date.now() - Date.parse(job.created_at)) / 1000)) : null, last_run: lastRun, worker: this.workerHealth() };
+    return { workspace_id: workspaceId, enabled: this.workerEnabled, pending_jobs: pending.length, oldest_pending_seconds: oldestQueuedAge(pending), last_run: lastRun, worker: this.workerHealth() };
   }
 
   consolidationLogs(principal: AuthPrincipal, params: URLSearchParams): Record<string, unknown> {

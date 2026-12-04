@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Recover large Qdrant collections without passing their records as a single JavaScript argument
+  list. Worker health and consolidation status can report the oldest job in large queues.
+
 ## [1.15.1] - 2026-12-04
 
 A fix to the `rename-agent` command: merging into an agent that already exists keeps that
