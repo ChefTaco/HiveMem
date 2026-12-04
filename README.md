@@ -149,7 +149,9 @@ The optional `test:agent-rename` drill (Docker and a completed build) runs
 `hivemem-server rename-agent` against a disposable Qdrant container and the native CLI:
 `HIVEMEM_RENAME_TEST_CONFIRM=isolated-synthetic-installation npm run test:agent-rename`. It
 checks that the rename is refused while HiveMem runs and while the target owns data, moves
-private memories with their vectors, is idempotent, and leaves the old subject refused. CI runs it.
+private memories with their vectors, is idempotent, and leaves the old subject refused. It then
+merges an old identity into an agent a fleet manager enrolled and renewed, with a workspace
+move, and checks that the agent's tokens and its renewal still work. CI runs it.
 
 The optional `test:webhook-worker` drill requires Docker, OpenSSL, the locally
 available `ghcr.io/cheftaco/hive-qdrant:1.18.3-3` image and a completed build. Run it with

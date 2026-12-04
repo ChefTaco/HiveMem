@@ -325,8 +325,9 @@ export class QdrantHiveMemPersistence implements HiveMemPersistence {
   }
 
   /** Sets payload `key` to `to` on every point whose `key` equals `from`; returns how many matched. */
-  async replacePayloadValue(collection: string, key: string, from: string, to: string): Promise<number> {
-    const filter: JsonObject = { must: [{ key, match: { value: from } }] };
+  async replacePayloadValue(collection: string, key: string, from: string, to: string, where: Readonly<Record<string, string>> = {}): Promise<number> {
+    // `where` narrows the points further: every named payload key must hold the given value.
+    const filter: JsonObject = { must: [{ key, match: { value: from } }, ...Object.entries(where).map(([name, value]) => ({ key: name, match: { value } }))] };
     const matched = await this.pointCount(collection, filter);
     if (matched > 0) await this.request("POST", "/collections/" + encodeURIComponent(collection) + "/points/payload?wait=true", { payload: { [key]: to }, filter });
     return matched;

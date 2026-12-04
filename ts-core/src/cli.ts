@@ -13,6 +13,7 @@ import { InMemoryHiveMemStore } from "./store.js";
 import { acquireWriterLock } from "./writer-lock.js";
 import { memoryMigration } from './upgrade.js';
 import { RenameAgentError, runRenameAgent, type RenameAgentOptions } from "./rename-agent-command.js";
+import { parseWorkspaceMoves } from "./agent-rename.js";
 import { captureCheck, delegate, extraArguments } from './release/runtime.js';
 
 const BIN = "hivemem-server";
@@ -59,16 +60,30 @@ rename-agent options (when a service's token subject changes):
                      pending; read-only, safe while HiveMem runs
   --allow-existing-target
                      Merge into a --to that already owns data (refused otherwise, exit 3)
+  --move-workspace <from>:<to>
+                     Put the records of --from that are in workspace <from> into workspace
+                     <to> as they move (memories, sessions, episodes, messages, conclusions);
+                     repeat for more workspaces. <to> must be \`default\` or an existing
+                     workspace that --to belongs to (exit 1 otherwise, nothing written)
   --json             Print the report as JSON
 
   Without --dry-run or --verify the rename runs: stop HiveMem first (it needs the writer
   lock). Memories, sessions, episodes, conclusions, queue jobs, webhooks, workspace
-  membership, operation receipts and the agent record with its credential state move to
-  --to; private memories move to --to's collections with their vectors. --from keeps a
-  disabled record, so its old tokens are refused. The write is journaled: an interrupted
-  run completes when rename-agent or HiveMem next starts. Rerunning is safe.
+  membership and operation receipts move to --to; private memories move to --to's
+  collections with their vectors. --from keeps a disabled record, so its old tokens are
+  refused. The write is journaled: an interrupted run completes when rename-agent or
+  HiveMem next starts. Rerunning is safe.
+
+  The agent record with its credential state moves too when --to has no agent record yet.
+  A --to that already has one is merged into: it keeps its record (name, active flag,
+  token generation, credential deadline and scopes), so its credentials keep working, and
+  the credential operations recorded for --from stay with the disabled --from record
+  instead of giving its operators authority over --to. --dry-run prints which of the two
+  applies, and what each ID owns per workspace before and after.
 
     ${BIN} rename-agent --env-file hivemem.env --from old-subject --to new-subject --dry-run
+    ${BIN} rename-agent --env-file hivemem.env --from old-agent --to live-agent \\
+      --allow-existing-target --move-workspace default:team-workspace --dry-run
 
 Required: HIVEMEM_JWT_SECRET (generate one with \`openssl rand -hex 32\`).
 Data is stored in Qdrant (HIVEMEM_QDRANT_URL, default http://127.0.0.1:6333); set
@@ -268,6 +283,7 @@ async function runStart(): Promise<void> {
 function parseRenameAgent(argv: readonly string[]): { options: RenameAgentOptions; envFiles: string[] } {
   const envFiles: string[] = [];
   let from: string | undefined, to: string | undefined, dryRun = false, verify = false, allowExistingTarget = false, json = false;
+  const workspaceMoves: string[] = [];
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] ?? "";
     const equals = arg.startsWith("--") ? arg.indexOf("=") : -1;
@@ -283,6 +299,7 @@ function parseRenameAgent(argv: readonly string[]): { options: RenameAgentOption
     if (name === "--from") from = value();
     else if (name === "--to") to = value();
     else if (name === "--env-file") envFiles.push(value());
+    else if (name === "--move-workspace") workspaceMoves.push(value());
     else if (arg === "--dry-run") dryRun = true;
     else if (arg === "--verify") verify = true;
     else if (arg === "--allow-existing-target") allowExistingTarget = true;
@@ -291,7 +308,9 @@ function parseRenameAgent(argv: readonly string[]): { options: RenameAgentOption
   }
   if (!from || !to) throw new CliError("rename-agent needs --from <id> and --to <id>");
   if (dryRun && verify) throw new CliError("choose one of --dry-run and --verify");
-  return { options: { from, to, mode: verify ? "verify" : dryRun ? "dry-run" : "apply", allowExistingTarget, json }, envFiles };
+  let moveWorkspaces: Map<string, string>;
+  try { moveWorkspaces = parseWorkspaceMoves(workspaceMoves); } catch (error) { throw new CliError((error as Error).message); }
+  return { options: { from, to, mode: verify ? "verify" : dryRun ? "dry-run" : "apply", allowExistingTarget, json, moveWorkspaces }, envFiles };
 }
 
 async function main(argv: readonly string[]): Promise<void> {

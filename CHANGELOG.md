@@ -1,5 +1,43 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- `hivemem-server rename-agent --allow-existing-target` no longer replaces the agent record of
+  a `--to` that already has one. The source's record used to overwrite it, which discarded the
+  target's display name, description and credential state: its token generation, renewal
+  grace, credential deadline and scopes. Tokens in use for the target then no longer matched
+  its generation, and a renewal by its operator could be refused for lack of recorded
+  permissions. The target now keeps its record and notes the merge in `metadata.merged_from`
+  and `merged_at`; the source becomes a disabled record as before.
+- In such a merge the credential operations recorded for the source (enroll, rotate, renew,
+  disable, assign) stay with the source's disabled record. Re-pointing them at the existing
+  target made the source's operators operators of record for the target, so they could have
+  rotated, renewed or disabled it.
+
+### Added
+
+- `rename-agent --move-workspace FROM:TO` (repeatable) changes the workspace of the records
+  that move: the source's memories, sessions, episodes, messages and conclusions in `FROM`
+  arrive in `TO`, in the same journaled write. It is refused, without a write, when `TO` is
+  neither `default` nor a workspace with a record, or when the target would not belong to it.
+- `rename-agent --dry-run` prints whether the target's record is kept (with its generation,
+  deadline and scopes) and what each ID owns per workspace before and after. The JSON report
+  carries the same as `plan.targetRecordKept`, `plan.targetCredential`, `plan.workspaces`,
+  `plan.workspaceMoves`, `plan.problems` and `plan.credentialOperationsKept`.
+
+### Upgrade notes
+
+- Nothing changes for a running server: no migration, no setting, no API change. Only the
+  `rename-agent` command behaves differently, and only when `--to` already has an agent
+  record. Renaming to an ID without a record moves the record and its credential state as
+  before.
+- A `--to` whose record a token merely created (no credential state yet) now also keeps that
+  record. The source's token generation and credential deadline no longer carry over to it,
+  and operators of record for the source need an administrator's `assign` to manage the
+  target. See "Merging into an agent that is in use" in `ts-core/README.md`.
+
 ## [1.15.0] - 2026-12-03
 
 One addition for administrators: the credential action `assign`, which hands the renewal of an
