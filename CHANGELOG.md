@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.15.2] - 2026-12-04
+
 ### Fixed
 
 - Recover large Qdrant collections without passing their records as a single JavaScript argument
