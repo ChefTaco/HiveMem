@@ -14,6 +14,35 @@ function setup(): InMemoryHiveMemStore {
 }
 const memory = (store: InMemoryHiveMemStore, owner: AuthPrincipal, content: string, workspace_id = 'a') => store.createMemory(owner, { content, workspace_id, type: 'episodic', scope: 'private', confidence: 0.9, importance: 0.7 });
 
+test('worker and consolidation status report age for a large pending queue', () => {
+  const store = setup();
+  const alpha = principal('alpha');
+  const source = memory(store, alpha, 'Synthetic consolidation source');
+  store.consolidateMemories(alpha, { workspace_id: 'a', memory_ids: [source.id] });
+  const snapshot = store.snapshot();
+  const sample = snapshot.queueJobs.find(job => job.task_type === 'consolidation')!;
+  assert.ok(sample);
+  const total = 130_000;
+  const now = Date.now();
+  const oldest = new Date(now - 3_600_000).toISOString();
+  const recent = new Date(now).toISOString();
+  snapshot.queueJobs = Array.from({ length: total }, (_, index) => ({
+    ...sample,
+    id: `job-${index}`,
+    work_unit_key: `unit-${index}`,
+    idempotency_key: `request-${index}`,
+    created_at: index === total - 1 ? oldest : recent,
+  }));
+
+  const restored = new InMemoryHiveMemStore({ snapshot });
+  const worker = restored.workerHealth();
+  assert.equal(worker.pending_jobs, total);
+  assert.ok(worker.oldest_pending_seconds! >= 3_600);
+  const consolidation = restored.consolidationStatus(alpha, new URLSearchParams('workspace_id=a'));
+  assert.equal(consolidation.pending_jobs, total);
+  assert.ok(Number(consolidation.oldest_pending_seconds) >= 3_600);
+});
+
 test('consolidation rejects cross-workspace and peer sources without enqueuing; execution rechecks validity', async () => {
   const store = setup(), alpha = principal('alpha', ['a', 'b', 'shared']), beta = principal('beta', ['b', 'shared']);
   const own = memory(store, alpha, 'Alpha prefers accurate provenance.'), peer = memory(store, beta, 'Beta prefers private context.', 'b');

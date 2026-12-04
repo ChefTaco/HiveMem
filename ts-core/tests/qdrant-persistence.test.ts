@@ -28,6 +28,37 @@ it('normalizes long trailing slash sequences before Qdrant requests', { timeout:
   assert.equal(requested, 'http://127.0.0.1:6333/collections');
 });
 
+it("recovers a Qdrant collection larger than the JavaScript argument limit", async () => {
+  const total = 130_000;
+  const collection = "shared_episodic";
+  let fetched = 0;
+  const persistence = new QdrantHiveMemPersistence({
+    url: "http://127.0.0.1:6333",
+    fetchImpl: async (input, init) => {
+      const pathname = new URL(String(input)).pathname;
+      if (pathname === "/collections") return Response.json({ result: { collections: [{ name: collection }] } });
+      assert.equal(pathname, `/collections/${collection}/points/scroll`);
+      const { offset = 0, limit, with_vector } = JSON.parse(String(init?.body)) as {
+        offset?: number; limit: number; with_vector: boolean;
+      };
+      assert.equal(offset, fetched);
+      assert.equal(limit, 256);
+      assert.equal(with_vector, true);
+      const end = Math.min(offset + limit, total);
+      const points = Array.from({ length: end - offset }, (_, index) => ({
+        id: offset + index,
+        payload: { id: `memory-${offset + index}`, content: "Synthetic memory" },
+      }));
+      fetched = end;
+      return Response.json({ result: { points, next_page_offset: end < total ? end : null } });
+    },
+  });
+
+  const { memories } = await persistence.load();
+  assert.equal(memories.length, total);
+  assert.ok(memories.every((memory, index) => memory.id === `memory-${index}`));
+});
+
 function principal(agentId = "agent-a", role?: string): AuthPrincipal {
   return { agentId, scopes: ["*"], rawClaims: role ? { role } : {} };
 }

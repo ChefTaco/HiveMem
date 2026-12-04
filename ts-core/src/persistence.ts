@@ -350,10 +350,17 @@ export class QdrantHiveMemPersistence implements HiveMemPersistence {
     const collections = await this.listCollections();
     const existingCollections = new Set(collections);
     for (const name of collections) this.knownCollections.add(name);
+    // Resolve copies while scrolling. The persisted point index still tracks every copy.
+    // Restrictive tie-break prevents a stale shared copy winning a restart.
+    const canonical = new Map<string, MemoryRecord>();
     for (const collection of collections.filter(isMemoryCollection)) {
-      const records = await this.scrollMemoryCollection(collection);
-      snapshot.memories.push(...records);
+      await this.scrollMemoryCollection(collection, (memory) => {
+        const old = canonical.get(memory.id);
+        if (!old || memory.updated_at > old.updated_at || (memory.updated_at === old.updated_at && memory.scope === "private")) canonical.set(memory.id, memory);
+      });
     }
+    snapshot.memories = [...canonical.values()];
+    canonical.clear();
 
     if (existingCollections.has(metadataCollections.agents)) {
       for (const payload of await this.scrollCollection(metadataCollections.agents)) {
@@ -405,13 +412,6 @@ export class QdrantHiveMemPersistence implements HiveMemPersistence {
         if (record) snapshot.workspaces.push(record);
       }
     }
-    // Restrictive tie-break prevents a stale shared copy winning a restart.
-    const canonical = new Map<string, MemoryRecord>();
-    for (const memory of snapshot.memories) {
-      const old = canonical.get(memory.id);
-      if (!old || memory.updated_at > old.updated_at || (memory.updated_at === old.updated_at && memory.scope === "private")) canonical.set(memory.id, memory);
-    }
-    snapshot.memories = [...canonical.values()];
     snapshot.operations = existingCollections.has(metadataCollections.operations) ? await this.scrollCollection(metadataCollections.operations) : [];
     if (this.journalPath && existsSync(this.journalPath) && !this.recovering) {
       const journal = JSON.parse(readFileSync(this.journalPath, "utf8")) as { version?: unknown; snapshot?: HiveMemSnapshot; vectors?: Array<[string, number[]]> };
@@ -567,8 +567,7 @@ export class QdrantHiveMemPersistence implements HiveMemPersistence {
     return payloads;
   }
 
-  private async scrollMemoryCollection(collection: string): Promise<MemoryRecord[]> {
-    const records: MemoryRecord[] = [];
+  private async scrollMemoryCollection(collection: string, collect: (record: MemoryRecord) => void): Promise<void> {
     let offset: JsonValue | { [key: string]: JsonValue } | undefined;
     do {
       const response = await this.request<QdrantScrollResponse>("POST", "/collections/" + encodeURIComponent(collection) + "/points/scroll", {
@@ -580,11 +579,13 @@ export class QdrantHiveMemPersistence implements HiveMemPersistence {
       const points = response.result?.points ?? [];
       for (const item of points) {
         const record = normalizeMemoryRecord(collection, item.id, asJsonObject(item.payload));
-        if (record) { records.push(record); this.rememberPoint(collection, item, recordPayload(record)); }
+        if (record) {
+          this.rememberPoint(collection, item, recordPayload(record));
+          collect(record);
+        }
       }
       offset = response.result?.next_page_offset ?? undefined;
     } while (offset !== undefined && offset !== null);
-    return records;
   }
 
   private rememberPoint(collection: string, item: { id?: unknown; vector?: unknown }, payload: JsonObject): void {
