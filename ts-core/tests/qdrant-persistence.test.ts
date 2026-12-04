@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { InMemoryHiveMemStore, QdrantHiveMemPersistence, type AuthPrincipal, type JsonObject } from "../src/index.js";
-import { applyAgentRename, planAgentRename } from "../src/agent-rename.js";
+import { applyAgentRename, parseWorkspaceMoves, planAgentRename } from "../src/agent-rename.js";
 
 interface StoredPoint {
   id: string;
@@ -299,6 +299,41 @@ it("resumes an interrupted agent rename from its journal with the original vecto
     assert.equal(recovered.memories.find((item) => item.id === record.id)!.agent_id, 'emberpath');
     assert.deepEqual([...fake.points.get('emberpath_private_semantic')!.values()][0]!.vector, original.vector);
     assert.equal(planAgentRename(recovered, 'hive-router', 'emberpath').done, true);
+  } finally { await new Promise<void>((resolve) => fake.server.close(() => resolve())); rmSync(directory, { recursive: true, force: true }); }
+});
+
+it("resumes an interrupted merge into a live agent, with its workspace move, from the journal", async () => {
+  const fake = await startFakeQdrant(); const directory = mkdtempSync(join(tmpdir(), 'hivemem-merge-journal-'));
+  try {
+    const first = new QdrantHiveMemPersistence({ url: fake.baseUrl }); await first.load();
+    const source = new InMemoryHiveMemStore({ persistence: first });
+    const moved = source.createMemory(principal('old-agent'), { content: 'merge journal fixture', type: 'semantic', scope: 'private' });
+    source.createWorkspace(principal('live-agent'), { workspace_id: 'fixture-team', title: 'Fixture team' });
+    const own = source.createMemory(principal('live-agent'), { content: 'live fixture', type: 'semantic', scope: 'private', workspace_id: 'fixture-team' });
+    const generation = source.rotateAgentCredentials(principal('root', 'admin'), 'live-agent');
+    await source.flushPersistence();
+    const original = [...fake.points.get('old-agent_private_semantic')!.values()][0]!; original.vector = Array<number>(768).fill(0.5);
+    const journalPath = join(directory, 'pending.json');
+    const interrupted = new QdrantHiveMemPersistence({ url: fake.baseUrl, journalPath, fetchImpl: async (url, init) => { if (String(url).includes('live-agent_private_semantic/points?')) throw new Error('process interruption'); return fetch(url, init); } });
+    const options = { moveWorkspaces: parseWorkspaceMoves(['default:fixture-team']) };
+    const { snapshot } = applyAgentRename(await interrupted.load(), 'old-agent', 'live-agent', new Date().toISOString(), options);
+    await assert.rejects(interrupted.save(snapshot), /process interruption/);
+    assert.equal(existsSync(journalPath), true);
+    // Whoever starts next (HiveMem or rename-agent) completes the write from the journal.
+    const recovered = await new QdrantHiveMemPersistence({ url: fake.baseUrl, journalPath }).load();
+    assert.equal(existsSync(journalPath), false);
+    const record = recovered.memories.find((item) => item.id === moved.id)!;
+    assert.deepEqual([record.agent_id, record.workspace_id], ['live-agent', 'fixture-team']);
+    assert.equal(recovered.memories.find((item) => item.id === own.id)!.workspace_id, 'fixture-team');
+    const points = [...fake.points.get('live-agent_private_semantic')!.values()];
+    assert.equal(points.length, 2);
+    assert.deepEqual(points.find((point) => point.payload.id === moved.id)!.vector, original.vector);
+    assert.equal(fake.points.get('old-agent_private_semantic')!.size, 0);
+    const target = recovered.agents.find((agent) => agent.agent_id === 'live-agent')!;
+    assert.deepEqual([target.metadata.token_generation, target.metadata.merged_from], [generation, ['old-agent']]);
+    assert.equal(recovered.agents.find((agent) => agent.agent_id === 'old-agent')!.active, false);
+    const plan = planAgentRename(recovered, 'old-agent', 'live-agent', options);
+    assert.deepEqual([plan.done, plan.workspaces.target], [true, { 'fixture-team': { memories: 2, sessions: 0, episodes: 0, messages: 0, conclusions: 0 } }]);
   } finally { await new Promise<void>((resolve) => fake.server.close(() => resolve())); rmSync(directory, { recursive: true, force: true }); }
 });
 

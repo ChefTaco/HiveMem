@@ -131,9 +131,12 @@ hivemem-server rename-agent --env-file hivemem.env --from hive-router --to ember
 
 What moves to `--to`: memories (and private memories into its collections, with their stored
 vectors), endorsements, sessions, episodes and messages, conclusions, queue jobs, webhooks and
-their deliveries, workspace ownership, membership and per-agent overrides, the agent record with
-its credential state (generation, renewal grace, deadline, disabled flag), the operation receipts
+their deliveries, workspace ownership, membership and per-agent overrides, the operation receipts
 that bind replays to an owner, and the owner in semantic shadow collections (`hivemem_shadow_*`).
+When `--to` has no agent record yet, the agent record moves too, with its credential state
+(generation, renewal grace, deadline, disabled flag) and the credential operations recorded for
+it; a `--to` that already has one keeps its own (see [Merging into an agent that is in
+use](#merging-into-an-agent-that-is-in-use)).
 Audit records keep the ID that acted at the time, and an `agent.rename` audit record is added.
 The emptied private collections of `--from` are deleted. `--from` keeps a disabled agent record
 (`metadata.renamed_to`), so a token still issued to it is refused instead of starting a new,
@@ -142,15 +145,59 @@ empty owner: re-issue such tokens, and update links such as `HIVEMEM_OATHWEAVE_S
 
 | Mode | Behaviour | Exit |
 | --- | --- | --- |
-| `--dry-run` | Read-only plan with counts. Works while HiveMem runs. | 0, or 3 when the target conflicts |
+| `--dry-run` | Read-only plan with counts, also per workspace, and whether the target record is kept. Works while HiveMem runs. | 0, 3 when the target conflicts, 1 when a workspace move cannot be applied |
 | `--verify` | Read-only. Done when nothing names `--from` any more (or it never existed). Works while HiveMem runs. | 0 done, 2 pending |
-| (none) | Takes the writer lock, so HiveMem must be stopped. Finishes an interrupted write first, saves through the journaled Qdrant save, deletes the emptied collections, then verifies from a fresh read. | 0, 1 on failure, 3 when the target conflicts |
+| (none) | Takes the writer lock, so HiveMem must be stopped. Finishes an interrupted write first, saves through the journaled Qdrant save, deletes the emptied collections, then verifies from a fresh read. | 0, 1 on failure or when a workspace move cannot be applied (nothing written), 3 when the target conflicts |
 
 A `--to` that already owns data (or is disabled) is refused without a write; add
 `--allow-existing-target` to merge both owners. An agent record alone, which any token for the new
 ID creates, is not a conflict. The write is journaled (`pending-write.json` in the storage path),
 so an interrupted run completes when `rename-agent` or HiveMem next starts, and running the
 command again is safe. `--json` prints the report as JSON. Take a backup first.
+
+#### Merging into an agent that is in use
+
+`--to` can be an agent that already exists and holds credentials, for example to give an
+agent's current identity the memories it wrote under an earlier ID:
+
+```bash
+hivemem-server rename-agent --env-file hivemem.env --from old-agent --to live-agent \
+  --allow-existing-target --move-workspace default:team-workspace --dry-run
+```
+
+- **The target keeps its agent record.** Its display name, description, active flag and
+  credential state (token generation, renewal grace, credential deadline and scopes) are not
+  touched, so every token issued for it keeps working and its operator renews it as before.
+  The record only gains `metadata.merged_from` (the IDs merged into it) and `merged_at`. This
+  holds for every `--to` that has an agent record, also one a token merely created. `--dry-run`
+  prints the kept record with its generation, deadline and scopes.
+- **The source's credential state ends.** `--from` becomes a disabled record with the next
+  token generation, as in a rename, so its tokens are refused.
+- **Credential operations recorded for the source stay with it.** The enrollments, rotations,
+  renewals and assignments on record for `--from` are what lets their operators rotate, renew
+  and disable it. They are not re-pointed at the target, or those operators would gain that
+  authority over the target. The operations `--from` itself ran or was assigned as an operator
+  do follow it.
+- **A disabled target stays disabled.** The merge is still refused without
+  `--allow-existing-target`, and with it the records join an agent nobody can use until an
+  administrator enables it.
+
+`--move-workspace FROM:TO` (repeatable) changes the workspace of the records that move:
+memories, sessions, episodes, messages and conclusions that `--from` owns in workspace `FROM`
+arrive in `TO`. Use it when the target's credentials are restricted to a workspace other than
+the one the old records are in. Records the target already owned, and records that only
+mention `--from`, keep their workspace, as do the source's queue jobs, webhooks and deliveries,
+which are bound to the workspace they were created in (a queued job for a moved memory then
+finds nothing to do). `TO` must be `default` or a workspace with a record, and when it has a
+record the target must belong to it after the merge: as its owner, or as a member in any role,
+counting a membership `--from` brings along. Otherwise the command exits 1 and writes
+nothing. Whether a particular token of the target is allowed in `TO` (its `workspace_ids`
+claim) is not checked. The move happens in the same journaled write as the merge, and
+semantic shadow collections follow. It applies only while records move: once the merge is
+done, a rerun with `--move-workspace` changes nothing.
+
+After a merge the target owns more memories, so the next scheduled consolidation scan runs
+over them in their new workspace.
 
 ## Configuration
 
